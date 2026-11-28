@@ -18,6 +18,8 @@ export default defineConfig({
     // the app needs one (crypto.randomUUID, service worker). Only for an explicitly named test origin.
     ...(process.env.E2E_INSECURE_ORIGIN
       ? {
+          // The full Chromium build: the default headless shell ignores this flag (checked 2026-11-28).
+          channel: 'chromium',
           launchOptions: {
             args: [`--unsafely-treat-insecure-origin-as-secure=${process.env.E2E_INSECURE_ORIGIN}`],
           },

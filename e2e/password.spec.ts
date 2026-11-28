@@ -55,7 +55,11 @@ test('a recovery link lets the person set their own password, then sign in with 
     expect(action_link).toBeTruthy();
 
     const page = await (await browser.newContext()).newPage();
-    await page.goto(action_link);
+    // The platform's Auth always writes https:// links; a plain-HTTP throwaway host has no TLS, so
+    // there (only) the same link is opened over http. Production links are used exactly as written.
+    await page.goto(
+      process.env.E2E_INSECURE_ORIGIN ? action_link.replace(/^https:\/\//, 'http://') : action_link,
+    );
     await expect(page.getByRole('heading', { name: 'Set your password' })).toBeVisible();
     await expect(page.getByText(email)).toBeVisible();
     const chosen = `Own-${randomUUID()}`;

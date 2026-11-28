@@ -13,6 +13,11 @@ __WEB_HOSTS__ {
 	handle @api {
 		reverse_proxy myfood-api:8787
 	}
+	# The platform's Auth writes email links as <host>/verify (it expects its own hostname, no
+	# /auth/v1 prefix): serve that one path from Auth too, so recovery and invite links work.
+	handle /verify {
+		reverse_proxy __APP_DNS__-auth:9999
+	}
 	handle_path /auth/v1/* {
 		reverse_proxy __APP_DNS__-auth:9999
 	}

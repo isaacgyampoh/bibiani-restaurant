@@ -84,9 +84,14 @@ if [ -n "${MYFOOD_R2_BUCKET:-}" ]; then
     v="MYFOOD_R2_$k"; [ -n "${!v:-}" ] || die "$v is not set"; put "$APP_ENV" "R2_$k" "${!v}"
   done
   put "$APP_ENV" R2_REGION "${MYFOOD_R2_REGION:-auto}"
-  ( cd "$ROOT_DIR/apps/$NAME" && ./compose.sh up -d >/dev/null )
-  echo "  storage backend set from MYFOOD_R2_* and Storage restarted"
+  echo "  storage backend set from MYFOOD_R2_*"
 fi
+# Auth: the app's own address is the site, and links may return to any page of it (recovery and
+# invitation links land on /set-password). Without these the platform allows no redirect at all.
+SCHEME=https; [ "$PLAIN" = 1 ] && SCHEME=http
+put "$APP_ENV" AUTH_SITE_URL "$SCHEME://${WEB_HOSTS[0]}"
+put "$APP_ENV" AUTH_REDIRECT_URLS "$(printf "$SCHEME://%s/**," "${WEB_HOSTS[@]}" | sed 's/,$//')"
+( cd "$ROOT_DIR/apps/$NAME" && ./compose.sh up -d >/dev/null )  # recreates only what changed
 grep -q '^R2_BUCKET=SET-ME' "$APP_ENV" && echo "  WARNING: R2 is not configured: photo uploads will fail until R2_* are set in $APP_ENV"
 for svc in auth storage; do
   for _ in $(seq 1 40); do
@@ -106,7 +111,6 @@ if [ -n "$PEPPER_FILE" ]; then
 elif [ -z "$(get "$ENVF" PIN_PEPPER 2>/dev/null)" ]; then
   put "$ENVF" PIN_PEPPER "$(openssl rand -hex 32)"
 fi
-SCHEME=https; [ "$PLAIN" = 1 ] && SCHEME=http
 RELEASE="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || date -u +%Y%m%d%H%M)"
 put "$ENVF" MYFOOD_SUPABASE_URL "$SCHEME://${WEB_HOSTS[0]}"   # same origin: Auth/Storage/Realtime under the web address
 put "$ENVF" MYFOOD_APP_URL "$SCHEME://${WEB_HOSTS[0]}"
@@ -162,12 +166,23 @@ end $$;
 grant usage on schema app to authenticated;
 grant execute on function app.can_join_branch_topic(text) to authenticated;
 SQL
+# Realtime checks a private channel by switching to the viewer's role (as Supabase's Realtime does);
+# the platform's Realtime login is not a member of those roles ("permission denied to set role
+# authenticated", staging runner 2026-11-12).
+RT_USER="$(get "$APP_ENV" APP_REALTIME_USER || true)"
+if [ -n "$RT_USER" ]; then
+  sa -d "$APP_DB" -c "grant anon, authenticated to \"$RT_USER\""
+  echo "  $RT_USER may act as anon/authenticated for channel checks"
+fi
 
 # ── 4. API login and scheduled job ─────────────────────────────────────────
 say "4. API login role and scheduled job"
 psqlc -d "$APP_DB" -q -v pw="$(get "$ENVF" RP_API_PASSWORD)" <<SQL
 alter role rp_api login password :'pw';
 grant connect on database "$APP_DB" to rp_api;
+-- Supabase leaves USAGE on schema public to PUBLIC; the platform revokes it, so the API login could not
+-- name public types before switching role ('type "device_kind" does not exist', staging 2026-11-12).
+grant usage on schema public to rp_api;
 SQL
 psqlc -d postgres -q <<SQL
 select cron.unschedule(jobid) from cron.job where jobname = 'myfood-sweep-offline-devices';
