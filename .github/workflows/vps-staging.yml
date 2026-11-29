@@ -147,9 +147,24 @@ jobs:
       - name: 3. Test restaurant, then the full browser suite
         run: |
           npx playwright install --with-deps chromium >/dev/null
+          # E2E_SUITE: real tests only (picture generators left out); QA_CSP: every screen type must open
+          # with no console error and no security-policy violation; onboarding uses this database.
+          set -a; . ./.env.vps; set +a
+          E2E_SUITE=1 QA_CSP=1 ADMIN_DATABASE_URL="$PLATFORM_DATABASE_URL" \
           E2E_BASE_URL="http://$WEB" E2E_INSECURE_ORIGIN="http://$WEB" ACCOUNTS_FILE=.vps-accounts.json \
             node --env-file=.env.vps node_modules/@playwright/test/cli.js test --reporter=line ${{ github.event.inputs.specs }} 2>&1 | tee /tmp/e2e-1.log
           test "${PIPESTATUS[0]}" = 0
+          # A run that skipped anything is not a full pass.
+          if grep -qE '^\s+[0-9]+ (skipped|did not run)' /tmp/e2e-1.log; then
+            echo "::error::tests were skipped or did not run"; grep -E '^\s+[0-9]+ (passed|failed|flaky|skipped|did not run)' /tmp/e2e-1.log; exit 1
+          fi
+
+      - name: Accessibility report (axe, WCAG 2.1 A/AA) — informational
+        if: success()
+        run: |
+          QA_A11Y=/tmp/a11y.json E2E_BASE_URL="http://$WEB" E2E_INSECURE_ORIGIN="http://$WEB" ACCOUNTS_FILE=.vps-accounts.json \
+            node --env-file=.env.vps node_modules/@playwright/test/cli.js test e2e/zz-qa-a11y.spec.ts --reporter=line
+          node -e 'const r=require("/tmp/a11y.json");for(const[k,v]of Object.entries(r))console.log(k.padEnd(28),v.length,"issues",v.filter(x=>x.impact==="critical").length,"critical")'
 
       - name: 4. Logins carried over as rows work on the self-hosted Auth
         run: node --env-file=.env.vps migration-package/scripts/auth-carryover-test.mjs
@@ -208,10 +223,11 @@ jobs:
         run: |
           sudo docker stop myfood-api >/dev/null
           if E2E_BASE_URL="http://$WEB" E2E_INSECURE_ORIGIN="http://$WEB" ACCOUNTS_FILE=.vps-accounts.json \
-               node --env-file=.env.vps node_modules/@playwright/test/cli.js test e2e/zz-qa-prod-readonly.spec.ts >/tmp/neg.log 2>&1; then
+               node --env-file=.env.vps node_modules/@playwright/test/cli.js test e2e/pin.spec.ts --reporter=line >/tmp/neg.log 2>&1; then
             echo "::error::the readiness test passed with the API stopped"; exit 1
           fi
-          echo "failed as expected with the API stopped"
+          grep -qE '[0-9]+ failed' /tmp/neg.log || { echo "::error::the suite did not report failures"; tail -20 /tmp/neg.log; exit 1; }
+          echo "failed as expected with the API stopped"; grep -E '[0-9]+ (passed|failed)' /tmp/neg.log
           sudo docker start myfood-api >/dev/null
 
       - name: Logs from anything unhealthy
@@ -228,7 +244,7 @@ jobs:
         run: |
           set +e +o pipefail
           mkdir -p evidence/traces
-          for f in /tmp/deploy-*.log /tmp/e2e-*.log /tmp/cors.txt /tmp/neg.log; do [ -f "$f" ] && cp "$f" evidence/; done
+          for f in /tmp/deploy-*.log /tmp/e2e-*.log /tmp/cors.txt /tmp/neg.log /tmp/a11y.json; do [ -f "$f" ] && cp "$f" evidence/; done
           for c in myfood-api myfood-web myfood.realtime myfood-auth myfood-storage central-caddy; do
             sudo docker logs "$c" > "evidence/$c.log" 2>&1 || rm -f "evidence/$c.log"
           done

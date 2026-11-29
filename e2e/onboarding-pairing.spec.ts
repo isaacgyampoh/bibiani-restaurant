@@ -14,14 +14,20 @@ const env = JSON.parse(readFileSync(process.env.ACCOUNTS_FILE ?? '.dev-accounts.
   accounts: Record<string, { email: string; password: string }>;
 };
 const API = process.env.E2E_BASE_URL ?? 'http://127.0.0.1:8787';
-const hosted = Boolean(process.env.STAGING_DB_PASSWORD && process.env.STAGING_POOLER_HOST);
+// An admin connection to the test database: the hosted staging project, or (ADMIN_DATABASE_URL) the
+// throwaway server's own database.
+const hosted = Boolean(
+  process.env.ADMIN_DATABASE_URL || (process.env.STAGING_DB_PASSWORD && process.env.STAGING_POOLER_HOST),
+);
 test.skip(!hosted, 'needs the staging database (run with pnpm staging:e2e)');
 
 const adminDb = () =>
-  postgres(
-    `postgresql://postgres.impairlsvhkumjzhjhti:${encodeURIComponent(process.env.STAGING_DB_PASSWORD!)}@${process.env.STAGING_POOLER_HOST}:5432/postgres`,
-    { max: 1, prepare: false },
-  );
+  process.env.ADMIN_DATABASE_URL
+    ? postgres(process.env.ADMIN_DATABASE_URL, { max: 1 })
+    : postgres(
+        `postgresql://postgres.impairlsvhkumjzhjhti:${encodeURIComponent(process.env.STAGING_DB_PASSWORD!)}@${process.env.STAGING_POOLER_HOST}:5432/postgres`,
+        { max: 1, prepare: false },
+      );
 
 test('a new owner is invited, verifies their email, sets a password and lands on the setup guide', async ({
   page,
@@ -48,7 +54,8 @@ test('a new owner is invited, verifies their email, sets a password and lands on
     body: JSON.stringify({ type: 'recovery', email, redirect_to: `${API}/welcome/verify` }),
   });
   const link = ((await res.json()) as { action_link: string }).action_link;
-  await page.goto(link);
+  // Plain-HTTP throwaway host only: the platform's Auth writes https:// links (see password.spec.ts).
+  await page.goto(process.env.E2E_INSECURE_ORIGIN ? link.replace(/^https:\/\//, 'http://') : link);
   await expect(page.getByRole('heading', { name: 'Welcome to MY FOOD' })).toBeVisible({ timeout: 20_000 });
   await page.getByLabel('Your full name').fill('Akosua Mensah');
   // PIN first: the owner chooses their PIN; this browser becomes their registered device.

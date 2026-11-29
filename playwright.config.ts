@@ -6,6 +6,21 @@ const remote = process.env.E2E_BASE_URL; // e.g. the deployed staging URL; no lo
 
 export default defineConfig({
   testDir: 'e2e',
+  // E2E_SUITE=1: only real tests. The picture generators and manual QA helpers (each skips itself
+  // unless its own variable is set) are left out, so they never show up as "skipped" tests.
+  testIgnore: process.env.E2E_SUITE
+    ? [
+        '**/zz-installer-guide.spec.ts',
+        '**/zz-manual-screenshots.spec.ts',
+        '**/zz-qa-a11y.spec.ts', // a report, not a check: run as its own step
+        '**/zz-qa-audit.spec.ts',
+        '**/zz-qa-final.spec.ts',
+        '**/zz-qa-new-screens.spec.ts',
+        '**/zz-qa-photos.spec.ts',
+        '**/zz-qa-screens.spec.ts',
+        '**/zz-qa-prod-readonly.spec.ts', // production only
+      ]
+    : undefined,
   timeout: 240_000,
   expect: { timeout: 30_000 },
   workers: 1,

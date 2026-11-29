@@ -237,8 +237,10 @@ export function createHttpApp(deps: HttpDependencies) {
     return c.json(await deps.ops.health());
   });
 
-  // Device pairing is the one unauthenticated write: rate limited per client address.
-  const pairingLimiter = new RateLimiter(5, 60_000);
+  // Device pairing is the one unauthenticated write: rate limited per client address. Every device in
+  // a restaurant shares one public address, and an installer pairs a till, kitchen screens and a
+  // display within a minute; 30 a minute still makes guessing an 8-character code (~40 bits) futile.
+  const pairingLimiter = new RateLimiter(30, 60_000);
   http.post('/v1/devices/pair', async (c) => {
     c.set('operation', 'pair_device');
     const client =
