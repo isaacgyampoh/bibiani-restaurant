@@ -1,0 +1,79 @@
+name: Desktop upgrade test (1.1.2 -> new build, Windows)
+
+# What an automatic update does on a restaurant PC: electron-updater runs the NEW NSIS installer
+# silently over the installed one. This installs the published v1.1.2 of MY FOOD Hub and MY FOOD
+# Printing, places the files each app keeps (device session, secrets, printer settings, the hub's
+# local database with pending offline sales), installs a candidate build over it silently, and checks
+# the version changed and every one of those files is byte-for-byte unchanged. Publishes nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: 'Run id of a "MY FOOD Hub and MY FOOD Printing" build whose installers to test'
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Published v1.1.2 installers
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release download v1.1.2 -R ${{ github.repository }} -p 'MY-FOOD-Hub-Setup-1.1.2-production.exe' -p 'MY-FOOD-Printing-Setup.exe' -D old
+          Get-ChildItem old | Format-Table Name, Length
+      - name: Candidate installers (not published)
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ github.event.inputs.candidate_run }}
+          github-token: ${{ github.token }}
+          path: new
+      - name: Install v1.1.2, seed the data each app keeps, upgrade silently, compare
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Install($exe) { $p = Start-Process -FilePath $exe -ArgumentList '/S' -Wait -PassThru; if ($p.ExitCode -ne 0) { throw "$exe exit $($p.ExitCode)" } }
+          function Version($name) {
+            $k = Get-ChildItem 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall' |
+              Get-ItemProperty | Where-Object { $_.DisplayName -like "$name*" } | Select-Object -First 1
+            if (-not $k) { throw "$name is not installed" }; return $k.DisplayVersion
+          }
+          $apps = @(
+            @{ Name = 'MY FOOD Hub';      Old = 'old\MY-FOOD-Hub-Setup-1.1.2-production.exe'; Dir = 'hub';
+               Files = @('cloud-session.json', 'secrets.json', 'hub.sqlite') },
+            @{ Name = 'MY FOOD Printing'; Old = 'old\MY-FOOD-Printing-Setup.exe';             Dir = 'printing';
+               Files = @('cloud-session.json', 'printers.json', 'queue.json') }
+          )
+          $fail = 0
+          foreach ($a in $apps) {
+            Install $a.Old
+            $v1 = Version $a.Name
+            $data = Join-Path $env:APPDATA "$($a.Name)\$($a.Dir)"
+            New-Item -ItemType Directory -Force -Path $data | Out-Null
+            $before = @{}
+            foreach ($f in $a.Files) {
+              $p = Join-Path $data $f
+              [IO.File]::WriteAllBytes($p, [Text.Encoding]::UTF8.GetBytes("{""seed"":""$f"",""at"":""$(Get-Date -Format o)"",""n"":$(Get-Random)}"))
+              $before[$f] = (Get-FileHash $p).Hash
+            }
+            $new = Get-ChildItem new -Recurse -Filter '*.exe' | Where-Object { $_.Name -like "*$($a.Name -replace '^MY FOOD ','')*" } | Select-Object -First 1
+            if (-not $new) { throw "no candidate installer for $($a.Name)" }
+            Install $new.FullName
+            $v2 = Version $a.Name
+            Write-Host "$($a.Name): $v1 -> $v2 ($($new.Name))"
+            if ($v2 -eq $v1) { Write-Host "  FAIL: version did not change"; $fail++ }
+            foreach ($f in $a.Files) {
+              $p = Join-Path $data $f
+              if (-not (Test-Path $p)) { Write-Host "  FAIL: $f is gone"; $fail++ }
+              elseif ((Get-FileHash $p).Hash -ne $before[$f]) { Write-Host "  FAIL: $f changed"; $fail++ }
+              else { Write-Host "  kept: $f (unchanged)" }
+            }
+          }
+          if ($fail) { throw "$fail check(s) failed" }
+          Write-Host "Upgrade keeps every local file of both apps."
