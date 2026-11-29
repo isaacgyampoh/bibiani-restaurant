@@ -42,6 +42,10 @@ preflight () {
   "${SSH[@]}" 'sudo -n myfoodctl status' > "$LOG/server-status.txt" || die "server not reachable as myfood-deploy"
   grep -q '"status":"ready"' "$LOG/server-status.txt" || die "MY FOOD on the server is not ready"
   echo "  server: MY FOOD ready ($(grep -o '"release":"[^"]*"' "$LOG/server-status.txt"))"
+  "${SSH[@]}" 'sudo -n myfoodctl status-backups' > "$LOG/backups.txt" || die "cannot read the server's backup status"
+  grep -E '^/srv/myfood/backups/snapshots +[0-9TZ]+ OK' "$LOG/backups.txt" >/dev/null || die "5-minute snapshots are not OK"
+  grep -E '^off-site +[0-9TZ]+ offsite OK' "$LOG/backups.txt" >/dev/null || die "the last off-site backup is not OK"
+  echo "  server backups: $(grep -E 'snapshots|off-site' "$LOG/backups.txt" | awk '{print $2, $3}' | paste -sd ';' -)"
   [ "$(cf "https://api.cloudflare.com/client/v4/accounts/$A/workers/domains" | python3 -c "import sys,json;print(sum(1 for d in json.load(sys.stdin)['result'] if d['hostname'] in ('www.chefelisha.cc','chefelisha.cc') and d['service']=='$WORKER'))")" = 2 ] \
     || echo "  note: the Worker does not hold both names (already switched?)"
   padmin -c "select 'supabase: rp_api can log in: ' || rolcanlogin from pg_roles where rolname = 'rp_api'" || die "cannot reach production as admin"
