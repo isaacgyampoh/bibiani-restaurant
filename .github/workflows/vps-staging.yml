@@ -169,7 +169,7 @@ jobs:
           node -e 'const r=require("/tmp/a11y.json");for(const[k,v]of Object.entries(r))console.log(k.padEnd(28),v.length,"issues",v.filter(x=>x.impact==="critical").length,"critical")'
 
       - name: 4. Logins carried over as rows work on the self-hosted Auth
-        run: node --env-file=.env.vps migration-package/scripts/auth-carryover-test.mjs
+        run: ROWS_AS_SUPERUSER=myfood node --env-file=.env.vps migration-package/scripts/auth-carryover-test.mjs
 
       - name: Photos round trip into Storage (R2 stand-in), verified by retrieval
         run: |
@@ -202,7 +202,10 @@ jobs:
           D=~/restaurant-migration/backups/myfood-staging-$(date -u +%Y%m%dT%H%M%SZ).dump
           set -a; . ./.env.vps; set +a
           node --env-file=.env.vps migration-package/scripts/auth-carryover-test.mjs --before
-          pg_dump "$PLATFORM_DATABASE_URL" -Fc --no-owner --no-acl -f "$D"
+          # As the server's own backups are taken (myfoodctl backup): by the database superuser inside the
+          # platform's PostgreSQL container; on this platform `postgres` cannot read every auth/storage table.
+          sudo docker exec central-postgres pg_dump -U supabase_admin -d myfood -Fc --no-owner --no-acl > "$D"
+          test -s "$D"
           sha256sum "$D" | awk '{print $1}' > "$D.sha256"
           bash migration-package/scripts/restore-and-reconcile.sh "$D"
           printf '%s' "$STAGING_PIN_PEPPER" > /tmp/pepper && chmod 600 /tmp/pepper

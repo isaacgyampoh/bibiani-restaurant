@@ -13,6 +13,7 @@
  *     must refresh after the restore; a made-up token must be refused (control).
  * Exits non-zero on any failure.
  */
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import postgres from 'postgres';
@@ -39,12 +40,46 @@ if (mode === '--rows') {
   const password = `Pw-${randomUUID()}`;
   const [{ hash }] = await sql`select extensions.crypt(${password}, extensions.gen_salt('bf', 10)) as hash`;
   check(/^\$2a\$10\$.{53}$/.test(hash), 'the hash has the production format ($2a$10$, 60 characters)');
-  await sql`insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
-              raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
-            values ('00000000-0000-0000-0000-000000000000', ${id}, 'authenticated', 'authenticated', ${email}, ${hash},
-              now(), '{"provider":"email","providers":["email"]}', '{}', now(), now())`;
-  await sql`insert into auth.identities (id, provider_id, user_id, identity_data, provider, created_at, updated_at, last_sign_in_at)
-            values (${randomUUID()}, ${id}, ${id}, ${sql.json({ sub: id, email })}, 'email', now(), now(), now())`;
+  // The rows arrive exactly as the restore writes them: as the database superuser (on the central
+  // platform `postgres` is not one, and auth.* belongs to the Auth service). ROWS_AS_SUPERUSER names
+  // the database inside the platform's PostgreSQL container; otherwise the connection above is used.
+  const ident = randomUUID();
+  if (process.env.ROWS_AS_SUPERUSER) {
+    for (const v of [id, ident, email, hash]) if (/['\\]/.test(v)) throw new Error('unexpected quote');
+    execFileSync(
+      'sudo',
+      [
+        'docker',
+        'exec',
+        '-i',
+        'central-postgres',
+        'psql',
+        '-q',
+        '-v',
+        'ON_ERROR_STOP=1',
+        '-U',
+        'supabase_admin',
+        '-d',
+        process.env.ROWS_AS_SUPERUSER,
+      ],
+      {
+        input: `
+      insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+        raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+      values ('00000000-0000-0000-0000-000000000000', '${id}', 'authenticated', 'authenticated', '${email}', '${hash}',
+        now(), '{"provider":"email","providers":["email"]}', '{}', now(), now());
+      insert into auth.identities (id, provider_id, user_id, identity_data, provider, created_at, updated_at, last_sign_in_at)
+      values ('${ident}', '${id}', '${id}', '{"sub":"${id}","email":"${email}"}', 'email', now(), now(), now());`,
+      },
+    );
+  } else {
+    await sql`insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+              values ('00000000-0000-0000-0000-000000000000', ${id}, 'authenticated', 'authenticated', ${email}, ${hash},
+                now(), '{"provider":"email","providers":["email"]}', '{}', now(), now())`;
+    await sql`insert into auth.identities (id, provider_id, user_id, identity_data, provider, created_at, updated_at, last_sign_in_at)
+              values (${ident}, ${id}, ${id}, ${sql.json({ sub: id, email })}, 'email', now(), now(), now())`;
+  }
   await sql.end();
   const ok = await token('password', { email, password });
   const body = await ok.json();
