@@ -60,6 +60,26 @@ sa -c "truncate $list cascade"
   echo "set session_replication_role = origin;"; } | sa > "$WORK/restore.log" 2>&1 \
   || { grep -E 'ERROR' "$WORK/restore.log" | sort | uniq -c | head -20; echo "RESTORE FAILED" >&2; exit 1; }
 sa -c "grant select on all tables in schema auth, storage to postgres"
+# The self-hosted Auth cannot read a NULL in these text columns ("converting NULL to string is
+# unsupported" -> HTTP 500 on sign-in); hosted Supabase writes ''. Production had none on 2026-11-29;
+# any that appear are set to '' (the same meaning to Auth), and the number is reported.
+fixed="$(sa -tA <<'SQL'
+set session_replication_role = replica;  -- as the load: no trigger fires for this repair
+with u as (
+  update auth.users set
+    confirmation_token = coalesce(confirmation_token, ''), recovery_token = coalesce(recovery_token, ''),
+    email_change_token_new = coalesce(email_change_token_new, ''), email_change = coalesce(email_change, ''),
+    phone_change = coalesce(phone_change, ''), phone_change_token = coalesce(phone_change_token, ''),
+    email_change_token_current = coalesce(email_change_token_current, ''),
+    reauthentication_token = coalesce(reauthentication_token, '')
+  where confirmation_token is null or recovery_token is null or email_change_token_new is null
+     or email_change is null or phone_change is null or phone_change_token is null
+     or email_change_token_current is null or reauthentication_token is null
+  returning 1)
+select count(*) from u;
+SQL
+)"
+echo "  logins with NULL token columns set to '': ${fixed:-0}"
 # Sequences follow the data (identity columns: audit_logs, events, ...).
 sa <<'SQL'
 do $$ declare r record; begin

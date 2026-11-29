@@ -40,6 +40,8 @@ if (mode === '--rows') {
   const password = `Pw-${randomUUID()}`;
   const [{ hash }] = await sql`select extensions.crypt(${password}, extensions.gen_salt('bf', 10)) as hash`;
   check(/^\$2a\$10\$.{53}$/.test(hash), 'the hash has the production format ($2a$10$, 60 characters)');
+  // Shaped like production's 22 logins: the token columns hold '' (never NULL; the self-hosted Auth
+  // cannot read a NULL there: "converting NULL to string", staging 2026-11-29). phone stays NULL.
   // The rows arrive exactly as the restore writes them: as the database superuser (on the central
   // platform `postgres` is not one, and auth.* belongs to the Auth service). ROWS_AS_SUPERUSER names
   // the database inside the platform's PostgreSQL container; otherwise the connection above is used.
@@ -65,18 +67,20 @@ if (mode === '--rows') {
       {
         input: `
       insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
-        raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+        raw_app_meta_data, raw_user_meta_data, created_at, updated_at, confirmation_token, recovery_token,
+        email_change_token_new, email_change, phone_change, phone_change_token, email_change_token_current, reauthentication_token)
       values ('00000000-0000-0000-0000-000000000000', '${id}', 'authenticated', 'authenticated', '${email}', '${hash}',
-        now(), '{"provider":"email","providers":["email"]}', '{}', now(), now());
+        now(), '{"provider":"email","providers":["email"]}', '{}', now(), now(), '', '', '', '', '', '', '', '');
       insert into auth.identities (id, provider_id, user_id, identity_data, provider, created_at, updated_at, last_sign_in_at)
       values ('${ident}', '${id}', '${id}', '{"sub":"${id}","email":"${email}"}', 'email', now(), now(), now());`,
       },
     );
   } else {
     await sql`insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
-                raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+                raw_app_meta_data, raw_user_meta_data, created_at, updated_at, confirmation_token, recovery_token,
+        email_change_token_new, email_change, phone_change, phone_change_token, email_change_token_current, reauthentication_token)
               values ('00000000-0000-0000-0000-000000000000', ${id}, 'authenticated', 'authenticated', ${email}, ${hash},
-                now(), '{"provider":"email","providers":["email"]}', '{}', now(), now())`;
+                now(), '{"provider":"email","providers":["email"]}', '{}', now(), now(), '', '', '', '', '', '', '', '')`;
     await sql`insert into auth.identities (id, provider_id, user_id, identity_data, provider, created_at, updated_at, last_sign_in_at)
               values (${ident}, ${id}, ${id}, ${sql.json({ sub: id, email })}, 'email', now(), now(), now())`;
   }

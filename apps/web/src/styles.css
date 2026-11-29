@@ -3951,7 +3951,7 @@ input.code-input {
 /* Supervisor board: who sent each station's ticket. */
 .expo .stations .sent-by {
   font-size: 12px;
-  color: var(--night-muted);
+  color: var(--muted); /* the stations list sits on the white order card: 4.5:1 or better */
   margin: 2px 0 4px;
 }
 
@@ -4795,11 +4795,16 @@ body {
   font-size: 13px !important;
   white-space: nowrap;
 }
+/* Solid pills: the light green/amber text on the red top bar was under 4.5:1 (axe, 2026-11-29). */
 .register-pill.open {
-  color: #7ee2a8 !important;
+  background: #dcfce7;
+  border-color: #dcfce7;
+  color: #14532d !important; /* 8.3:1 */
 }
 .register-pill.closed {
-  color: #ffd27a !important;
+  background: #ffedd5;
+  border-color: #ffedd5;
+  color: #7c2d12 !important; /* 8.2:1 */
 }
 .customer-fields {
   display: flex;
@@ -5237,6 +5242,12 @@ fieldset.seg {
 .printing-health.bad {
   background: var(--danger-soft);
   border-color: transparent;
+}
+/* Links on the tinted status panels: brand red on the pale red panel was under 4.5:1. */
+.printing-health button.link,
+.printing-health a {
+  color: var(--ink);
+  text-decoration: underline;
 }
 .printing-health.info {
   background: var(--info-soft);
