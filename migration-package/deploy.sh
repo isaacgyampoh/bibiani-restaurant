@@ -101,6 +101,32 @@ if [ -n "${MYFOOD_R2_BUCKET:-}" ]; then
   done
   put "$APP_ENV" R2_REGION "${MYFOOD_R2_REGION:-auto}"
   echo "  storage backend set from MYFOOD_R2_*"
+elif grep -qE '^R2_BUCKET=(SET-ME|myfood-images-local)?$' "$APP_ENV" || ! grep -q '^R2_BUCKET=' "$APP_ENV"; then
+  # No R2 yet: MY FOOD's OWN S3-compatible store on this server (SeaweedFS, as the platform's tests use),
+  # on MY FOOD's private network only, its own volume, its own key. Replaced by R2 once configured
+  # (MYFOOD_R2_*): the photos are then copied over with upload-photos.mjs.
+  OBJ_KEY="$(get "$APP_ENV" MYFOOD_OBJECTS_SECRET)"; [ -n "$OBJ_KEY" ] || { OBJ_KEY="$(openssl rand -hex 24)"; put "$APP_ENV" MYFOOD_OBJECTS_SECRET "$OBJ_KEY"; }
+  S3CONF="$ROOT_DIR/apps/$NAME/objects-s3.json"
+  ( umask 077; printf '{"identities":[{"name":"myfood-storage","credentials":[{"accessKey":"myfood-storage","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}\n' "$OBJ_KEY" > "$S3CONF" )
+  chmod 644 "$S3CONF"   # read by the container's user; the directory itself is root-only (0750)
+  docker volume inspect myfood_objects >/dev/null 2>&1 || docker volume create --label central.app=myfood myfood_objects >/dev/null
+  if ! docker inspect myfood-objects >/dev/null 2>&1; then
+    docker run -d --name myfood-objects --restart unless-stopped --network "app_${DNS_NAME}_edge" \
+      --memory 256m --log-opt max-size=10m --log-opt max-file=3 \
+      -v myfood_objects:/data -v "$S3CONF:/etc/seaweedfs/s3.json:ro" \
+      chrislusf/seaweedfs:4.52 server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data -ip.bind=0.0.0.0 \
+      -master.volumeSizeLimitMB=256 >/dev/null
+  fi
+  for _ in $(seq 1 40); do
+    c="$(docker run --rm --network "app_${DNS_NAME}_edge" curlimages/curl:8.11.1 -s -o /dev/null -w '%{http_code}' http://myfood-objects:8333/ 2>/dev/null || true)"
+    case "$c" in 200|403|404) break ;; esac; sleep 3
+  done
+  put "$APP_ENV" R2_BUCKET myfood-images-local; put "$APP_ENV" R2_ENDPOINT http://myfood-objects:8333
+  put "$APP_ENV" R2_ACCESS_KEY_ID myfood-storage; put "$APP_ENV" R2_SECRET_ACCESS_KEY "$OBJ_KEY"; put "$APP_ENV" R2_REGION us-east-1
+  # The bucket, created with the key (an S3 PUT bucket signed by aws-cli in a throwaway container).
+  docker run --rm --network "app_${DNS_NAME}_edge" -e AWS_ACCESS_KEY_ID=myfood-storage -e AWS_SECRET_ACCESS_KEY="$OBJ_KEY" \
+    -e AWS_DEFAULT_REGION=us-east-1 amazon/aws-cli:2.22.35 --endpoint-url http://myfood-objects:8333 s3 mb s3://myfood-images-local >/dev/null 2>&1 || true
+  echo "  no R2 yet: photos in MY FOOD's own object store on this server (myfood-objects, volume myfood_objects)"
 fi
 # Auth: the app's own address is the site, and links may return to any page of it (recovery and
 # invitation links land on /set-password). Without these the platform allows no redirect at all.
@@ -109,7 +135,7 @@ put "$APP_ENV" APP_DOMAIN "${WEB_HOSTS[0]}"   # Auth's issuer and link host, Sto
 put "$APP_ENV" AUTH_SITE_URL "$SCHEME://${WEB_HOSTS[0]}"
 put "$APP_ENV" AUTH_REDIRECT_URLS "$(printf "$SCHEME://%s/**," "${WEB_HOSTS[@]}" | sed 's/,$//')"
 ( cd "$ROOT_DIR/apps/$NAME" && ./compose.sh up -d >/dev/null )  # recreates only what changed
-grep -q '^R2_BUCKET=SET-ME' "$APP_ENV" && echo "  WARNING: R2 is not configured: photo uploads will fail until R2_* are set in $APP_ENV"
+grep -q '^R2_BUCKET=SET-ME' "$APP_ENV" && echo "  WARNING: R2 is not configured: photo uploads will fail until R2_* are set in $APP_ENV" || true
 for svc in auth storage; do
   for _ in $(seq 1 40); do
     [ "$(docker inspect -f '{{.State.Health.Status}}' "$APP_DNS-$svc" 2>/dev/null)" = healthy ] && break; sleep 3
@@ -233,6 +259,34 @@ CADDY_IP="$(docker inspect -f "{{with index .NetworkSettings.Networks \"app_${AP
 put "$ENVF" MYFOOD_HOST_IP "$CADDY_IP"
 docker compose -p myfood_app --env-file "$APP_ENV" --env-file "$ENVF" \
   -f "$REPO/migration-package/compose/myfood.compose.yml" up -d --remove-orphans
+
+# ── 6b. MY FOOD's own nightly backup ─────────────────────────────────────
+# Besides the platform's nightly (every registered database, encrypted off-site): MY FOOD's database
+# AND its photos, every night at 02:45 UTC, checksummed, 14 days kept in /srv/myfood/backups (readable
+# by myfood-deploy, so copies can also be taken off the server). A failure is written to status.
+if [ -d /srv/myfood/backups ]; then
+  cat > /usr/local/sbin/myfood-nightly <<'NIGHTLY'
+#!/usr/bin/env bash
+# MY FOOD nightly backup (installed by migration-package/deploy.sh). Database + photo store.
+set -uo pipefail; umask 027
+B=/srv/myfood/backups; S="$(date -u +%Y%m%dT%H%M%SZ)"; ok=1
+docker exec central-postgres pg_dump -U supabase_admin -d myfood -Fc > "$B/myfood-$S.dump" && [ -s "$B/myfood-$S.dump" ] || ok=0
+if docker volume inspect myfood_objects >/dev/null 2>&1; then
+  docker run --rm -v myfood_objects:/data:ro alpine:3.20 tar -czf - -C /data . > "$B/objects-$S.tgz" && [ -s "$B/objects-$S.tgz" ] || ok=0
+fi
+for f in "$B/myfood-$S.dump" "$B/objects-$S.tgz"; do [ -f "$f" ] && sha256sum "$f" | awk '{print $1}' > "$f.sha256"; done
+# A dump that cannot be read back is not a backup.
+docker run --rm -i postgres:17-alpine pg_restore -l < "$B/myfood-$S.dump" > /dev/null 2>&1 || ok=0
+chgrp myfood-deploy "$B"/*-"$S".* 2>/dev/null; chmod 640 "$B"/*-"$S".* 2>/dev/null
+find "$B" -maxdepth 1 -type f \( -name 'myfood-*.dump*' -o -name 'objects-*.tgz*' \) -mtime +14 -delete
+echo "$S $([ $ok = 1 ] && echo OK || echo FAILED) $(du -sh "$B" | cut -f1)" > "$B/status"; chgrp myfood-deploy "$B/status"; chmod 640 "$B/status"
+[ $ok = 1 ]
+NIGHTLY
+  chmod 0755 /usr/local/sbin/myfood-nightly
+  printf '# MY FOOD nightly backup (migration-package/deploy.sh)\n45 2 * * * root /usr/local/sbin/myfood-nightly >> /var/log/myfood-nightly.log 2>&1\n' > /etc/cron.d/myfood-backup
+  chmod 0644 /etc/cron.d/myfood-backup
+  echo "  nightly MY FOOD backup at 02:45 UTC (database + photos, 14 days, /srv/myfood/backups)"
+fi
 
 # ── 7. routing and health ──────────────────────────────────────────────────
 say "7. Routing ${WEB_HOSTS[*]} and health"
