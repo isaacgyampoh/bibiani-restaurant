@@ -333,8 +333,12 @@ for _ in $(seq 1 40); do
   [ "$(docker inspect -f '{{.State.Health.Status}}' myfood-api 2>/dev/null)" = healthy ] && break; sleep 3
 done
 [ "$(docker inspect -f '{{.State.Health.Status}}' myfood-api 2>/dev/null)" = healthy ] || { docker logs myfood-api --tail=30; die "myfood-api not healthy"; }
-ready="$(curl -s --max-time 15 --resolve "${WEB_HOSTS[0]}:80:127.0.0.1" "http://${WEB_HOSTS[0]}/health/ready" || true)"
-[ "$PLAIN" = 1 ] || ready="$(curl -sk --max-time 15 --resolve "${WEB_HOSTS[0]}:443:127.0.0.1" "https://${WEB_HOSTS[0]}/health/ready" || true)"
+# A new name's HTTPS certificate is obtained by Caddy within seconds of the restart: try for 2 minutes.
+for _ in $(seq 1 24); do
+  if [ "$PLAIN" = 1 ]; then ready="$(curl -s --max-time 15 --resolve "${WEB_HOSTS[0]}:80:127.0.0.1" "http://${WEB_HOSTS[0]}/health/ready" || true)"
+  else ready="$(curl -s --max-time 15 --resolve "${WEB_HOSTS[0]}:443:127.0.0.1" "https://${WEB_HOSTS[0]}/health/ready" || true)"; fi
+  echo "$ready" | grep -q '"status":"ready"' && break; sleep 5
+done
 echo "  $ready"
 echo "$ready" | grep -q '"status":"ready"' || die "MY FOOD is not ready"
 say "MY FOOD $RELEASE is running. DNS was not changed."
