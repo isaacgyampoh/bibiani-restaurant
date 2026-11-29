@@ -335,49 +335,56 @@ rm -f "$ROOT_DIR/compose/caddy-sites/myfood-web.caddy"
 SITE="$ROOT_DIR/compose/caddy-sites/$APP_DNS.caddy"
 hosts="$(printf '%s, ' "${WEB_HOSTS[@]}" | sed 's/, $//')"
 [ "$PLAIN" = 1 ] && hosts="$(printf 'http://%s, ' "${WEB_HOSTS[@]}" | sed 's/, $//')"
-# The shared Caddy serves EVERY application on this server. The platform runs it with `admin off`
-# (no reload API), so a changed site takes effect by a restart, as the platform's own provisioning does
-# it: ~1-2 s for every site. So: validate first, restart ONLY if MY FOOD's site actually changed, check
-# Caddy is running afterwards, and put the previous site back (and restart again) if anything fails.
+# The shared Caddy serves EVERY application on this server and is NEVER restarted from here. It runs
+# with `admin off` (no reload API), but reloads its config file gracefully on SIGUSR1 (no dropped
+# connections; checked 2026-11-29). So: only if MY FOOD's site changed, validate, signal, and confirm
+# Caddy's own "successfully reloaded" line; otherwise put the previous site back and signal again.
 NEW="$(mktemp)"
 sed "s|__WEB_HOSTS__|$hosts|; s|__APP_DNS__|$APP_DNS|g" "$REPO/migration-package/compose/myfood-web.caddy.tmpl" > "$NEW"
 if ! docker exec central-caddy caddy list-modules 2>/dev/null | grep -qx 'http.handlers.rate_limit'; then
   sed -i '/# BEGIN rate_limit/,/# END rate_limit/d' "$NEW"
   echo "  this server's Caddy has no rate-limit module: site served without per-address limits"
 fi
-caddy_up () {
+caddy_reload () {  # SIGUSR1, then wait for Caddy to report the reload (10 s)
+  local since; since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  docker kill -s USR1 central-caddy >/dev/null || return 1
   for _ in $(seq 1 20); do
-    [ "$(docker inspect -f '{{.State.Running}} {{.State.Restarting}}' central-caddy 2>/dev/null)" = "true false" ] \
-      && docker exec central-caddy caddy version >/dev/null 2>&1 && return 0; sleep 1
+    docker logs --since "$since" central-caddy 2>&1 | grep -q 'successfully reloaded config from file' && return 0
+    docker logs --since "$since" central-caddy 2>&1 | grep -qiE '"level":"error".*(reload|config)' && return 1
+    sleep 0.5
   done; return 1
 }
 if [ -f "$SITE" ] && cmp -s "$NEW" "$SITE"; then
-  rm -f "$NEW"; echo "  MY FOOD site unchanged: Caddy not restarted"
+  rm -f "$NEW"; echo "  MY FOOD site unchanged: Caddy left alone"
 else
   PREV=""; [ -f "$SITE" ] && { PREV="$(mktemp)"; cp -p "$SITE" "$PREV"; }
   put_back () { if [ -n "$PREV" ]; then cp -p "$PREV" "$SITE"; else rm -f "$SITE"; fi; }
   install -m 0644 "$NEW" "$SITE"; rm -f "$NEW"
   if ! VOUT="$(docker exec central-caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1)"; then
     put_back; echo "$VOUT" | grep -v '"level":"info"' | tail -8
-    die "the new MY FOOD site is not valid Caddy configuration; the previous one was put back, Caddy NOT restarted"
+    die "the new MY FOOD site is not valid Caddy configuration; the previous one was put back, Caddy untouched"
   fi
-  docker restart central-caddy >/dev/null
-  if ! caddy_up; then
-    put_back; docker restart central-caddy >/dev/null; caddy_up || true
-    die "Caddy did not come back with the new MY FOOD site; the previous one was put back and Caddy restarted"
+  if ! caddy_reload; then
+    put_back; caddy_reload || true
+    die "Caddy did not confirm the reload; the previous MY FOOD site was put back (no restart, other sites unaffected)"
   fi
   [ -n "$PREV" ] && rm -f "$PREV"
-  echo "  Caddy restarted with the validated MY FOOD site (as the platform does: admin API is off)"
+  echo "  Caddy reloaded gracefully with the validated MY FOOD site (SIGUSR1, no restart)"
 fi
 for _ in $(seq 1 40); do
   [ "$(docker inspect -f '{{.State.Health.Status}}' myfood-api 2>/dev/null)" = healthy ] && break; sleep 3
 done
 [ "$(docker inspect -f '{{.State.Health.Status}}' myfood-api 2>/dev/null)" = healthy ] || { docker logs myfood-api --tail=30; die "myfood-api not healthy"; }
-# A new name's HTTPS certificate is obtained by Caddy within seconds of the restart: try for 2 minutes.
-for _ in $(seq 1 24); do
-  if [ "$PLAIN" = 1 ]; then ready="$(curl -s --max-time 15 --resolve "${WEB_HOSTS[0]}:80:127.0.0.1" "http://${WEB_HOSTS[0]}/health/ready" || true)"
-  else ready="$(curl -s --max-time 15 --resolve "${WEB_HOSTS[0]}:443:127.0.0.1" "https://${WEB_HOSTS[0]}/health/ready" || true)"; fi
-  echo "$ready" | grep -q '"status":"ready"' && break; sleep 5
+# A new name's certificate arrives within seconds: retry, with ONE overall deadline of 120 s (each
+# request's timeout is capped by the time left). The certificate is always verified (never -k).
+deadline=$((SECONDS + 120)); ready=""
+while :; do
+  left=$((deadline - SECONDS)); [ "$left" -gt 0 ] || break
+  t=$(( left < 15 ? left : 15 ))
+  if [ "$PLAIN" = 1 ]; then ready="$(curl -s --max-time "$t" --resolve "${WEB_HOSTS[0]}:80:127.0.0.1" "http://${WEB_HOSTS[0]}/health/ready" || true)"
+  else ready="$(curl -s --max-time "$t" --resolve "${WEB_HOSTS[0]}:443:127.0.0.1" "https://${WEB_HOSTS[0]}/health/ready" || true)"; fi
+  echo "$ready" | grep -q '"status":"ready"' && break
+  [ $((deadline - SECONDS)) -gt 5 ] || break; sleep 5
 done
 echo "  $ready"
 echo "$ready" | grep -q '"status":"ready"' || die "MY FOOD is not ready"
@@ -385,6 +392,12 @@ echo "$ready" | grep -q '"status":"ready"' || die "MY FOOD is not ready"
 # Auth and MY FOOD must name the right staff member / device and branches. Never on the final cutover.
 # (The staging runner proves the same with its own before/after session test and sets
 # MYFOOD_SKIP_IDENTITY_CHECK=1, since refreshing here would rotate the token that test reuses.)
+if [ "${MYFOOD_SKIP_IDENTITY_CHECK:-}" = 1 ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+  die "MYFOOD_SKIP_IDENTITY_CHECK is only allowed on the disposable CI runner"
+fi
+if [ -n "$RESTORE" ] && [ "$STAGING" = 1 ] && [ "${MYFOOD_SKIP_IDENTITY_CHECK:-}" = 1 ]; then
+  echo "  login check skipped on the CI runner: its before/after session test covers it"
+fi
 if [ -n "$RESTORE" ] && [ "$STAGING" = 1 ] && [ "${MYFOOD_SKIP_IDENTITY_CHECK:-}" != 1 ]; then
   PGPW="$(get "$ROOT_DIR/.env" POSTGRES_PASSWORD)"
   docker run --rm --network host --add-host "${WEB_HOSTS[0]}:127.0.0.1" -v "$REPO:/src:ro" -w /src \

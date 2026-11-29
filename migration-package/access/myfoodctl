@@ -10,7 +10,7 @@ umask 077
 REPO_URL=https://github.com/isaacgyampoh/bibiani-restaurant.git
 STATE=/var/lib/myfood; SRC=$STATE/src; SEC=$STATE/secrets; HOME_D=/srv/myfood
 ALLOWED_HOSTS=" myfood.169-58-120-116.sslip.io www.chefelisha.cc chefelisha.cc "
-SECRET_NAMES=" PIN_PEPPER R2_BUCKET R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_REGION "
+SECRET_NAMES=" PIN_PEPPER R2_BUCKET R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_REGION BACKUP_KEY "
 die () { echo "myfoodctl: $*" >&2; exit 2; }
 git_ () { if command -v git >/dev/null; then git "$@"; else docker run --rm -v "$STATE:$STATE" -w "$PWD" alpine/git:v2.47.2 "$@"; fi; }
 ours () { docker ps -a --format '{{.Names}}' | grep -E '^(myfood-|myfood\.)' || true; }
@@ -72,9 +72,35 @@ case "${1:-}" in
     [ -d "$SRC/.git" ] || die "deploy first"
     d="$HOME_D/incoming/auth-sync"; if [ ! -d "$d" ] || [ -L "$d" ]; then die "no $d"; fi
     exec "$SRC/migration-package/scripts/auth-sync-apply.sh" "$d" ;;
+  acceptance)   # the full browser suite against the REHEARSAL name on this server, in a test restaurant
+    # Never against the production names: the suite creates a test restaurant, orders and payments.
+    host=myfood.169-58-120-116.sslip.io
+    [ -d "$SRC/.git" ] || die "deploy first"
+    # Optional: only spec file names (they reach a shell inside the container).
+    [[ "${2:-}" =~ ^(e2e/[a-z0-9-]+\.spec\.ts( |$))*$ ]] || die "acceptance [e2e/<name>.spec.ts ...]"
+    grep -q "^APP_DOMAIN=$host$" /srv/central/apps/myfood/.env || die "refused: MY FOOD is not on the rehearsal name (production data would receive test records)"
+    A=/srv/central/apps/myfood/.env; M=/srv/central/apps/myfood/myfood.env; g () { sed -n "s/^$2=//p" "$1" | tail -1; }
+    out="$HOME_D/acceptance/$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -p "$out"; chgrp -R myfood-deploy "$HOME_D/acceptance"; chmod 750 "$HOME_D/acceptance" "$out"
+    W="$(mktemp -d)"; cp -a "$SRC/." "$W/"; rm -rf "$W/node_modules" "$W"/*/*/node_modules
+    PW="$(g /srv/central/.env POSTGRES_PASSWORD)"
+    { echo "SUPABASE_URL=https://$host"; echo "SUPABASE_ANON_KEY=$(g $A ANON_KEY)"; echo "SUPABASE_SECRET_KEY=$(g $A SERVICE_ROLE_KEY)"
+      echo "PLATFORM_DATABASE_URL=postgresql://postgres:$PW@127.0.0.1:5432/myfood"; echo "TEST_DATABASE_URL=postgresql://postgres:$PW@127.0.0.1:5432/myfood"
+      echo "STAGING_JWT_SECRET=$(g $A JWT_SECRET)"; echo "STAGING_PIN_PEPPER=$(g $M PIN_PEPPER)"; } > "$W/.env.vps"
+    set +e
+    docker run --rm --network host --add-host "$host:127.0.0.1" --ipc=host -v "$W:/w" -w /w \
+      -e E2E_SUITE=1 -e QA_CSP=1 -e ADMIN_DATABASE_URL="postgresql://postgres:$PW@127.0.0.1:5432/myfood" \
+      mcr.microsoft.com/playwright:v1.63.0-noble bash -c "corepack enable >/dev/null 2>&1; pnpm install --frozen-lockfile >/dev/null 2>&1 \
+        && bash scripts/env/fresh-restaurant.sh .env.vps https://$host .vps-accounts.json \
+        && E2E_BASE_URL=https://$host ACCOUNTS_FILE=.vps-accounts.json node --env-file=.env.vps node_modules/@playwright/test/cli.js test --reporter=line ${2:-}" \
+      > "$out/e2e.log" 2>&1
+    rc=$?; set -e
+    find "$W/test-results" -name error-context.md 2>/dev/null | while read -r f; do cp "$f" "$out/$(basename "$(dirname "$f")").md"; done
+    rm -rf "$W"; chgrp -R myfood-deploy "$out"; chmod -R g+r "$out"
+    grep -E '^\s+[0-9]+ (passed|failed|flaky|skipped|did not run)' "$out/e2e.log" || tail -20 "$out/e2e.log"
+    echo "results: $out"; exit $rc ;;
   status-backups)
     cat "$HOME_D/backups/status" 2>/dev/null || echo "no nightly backup yet"; ls -la "$HOME_D/backups" | tail -6 ;;
   stop|start)   # MY FOOD's own containers only
     for c in $(ours); do docker "$1" "$c" >/dev/null; echo "$1 $c"; done ;;
-  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|status-backups|stop|start}"; exit 2 ;;
+  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|status-backups|stop|start}"; exit 2 ;;
 esac
