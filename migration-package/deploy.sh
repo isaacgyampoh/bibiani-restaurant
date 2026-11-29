@@ -83,7 +83,10 @@ docker inspect -f '{{json .NetworkSettings.Networks}}' central-postgres | grep -
 docker inspect -f '{{json .NetworkSettings.Networks}}' central-caddy | grep -q "\"app_${DNS_NAME}_edge\"" \
   || docker network connect "app_${DNS_NAME}_edge" central-caddy
 echo "  networks app_${DNS_NAME}_db, app_${DNS_NAME}_edge (MY FOOD only)"
-PROV=(--name "$NAME" --domain "${WEB_HOSTS[0]}" --auth --storage)
+# No --domain: with one, provision-app.sh writes its generic site for this address and restarts the
+# shared Caddy on EVERY run; MY FOOD writes its own site in step 7 instead (one restart, only on change).
+# The address itself is set in the app's .env below, before Auth is (re)started with it.
+PROV=(--name "$NAME" --auth --storage)
 [ "$REALTIME" = 1 ] && PROV+=(--realtime)
 "$ROOT_DIR/provision-app.sh" "${PROV[@]}"
 APP_ENV="$ROOT_DIR/apps/$NAME/.env"
@@ -102,6 +105,7 @@ fi
 # Auth: the app's own address is the site, and links may return to any page of it (recovery and
 # invitation links land on /set-password). Without these the platform allows no redirect at all.
 SCHEME=https; [ "$PLAIN" = 1 ] && SCHEME=http
+put "$APP_ENV" APP_DOMAIN "${WEB_HOSTS[0]}"   # Auth's issuer and link host, Storage's public URLs
 put "$APP_ENV" AUTH_SITE_URL "$SCHEME://${WEB_HOSTS[0]}"
 put "$APP_ENV" AUTH_REDIRECT_URLS "$(printf "$SCHEME://%s/**," "${WEB_HOSTS[@]}" | sed 's/,$//')"
 ( cd "$ROOT_DIR/apps/$NAME" && ./compose.sh up -d >/dev/null )  # recreates only what changed
@@ -237,28 +241,40 @@ rm -f "$ROOT_DIR/compose/caddy-sites/myfood-web.caddy"
 SITE="$ROOT_DIR/compose/caddy-sites/$APP_DNS.caddy"
 hosts="$(printf '%s, ' "${WEB_HOSTS[@]}" | sed 's/, $//')"
 [ "$PLAIN" = 1 ] && hosts="$(printf 'http://%s, ' "${WEB_HOSTS[@]}" | sed 's/, $//')"
-# The shared Caddy serves EVERY application on this server: it is never restarted from here. The new
-# site is validated in place first; if validation or the reload fails, the previous file is put back
-# (Caddy keeps serving its last good configuration throughout) and the deploy stops.
+# The shared Caddy serves EVERY application on this server. The platform runs it with `admin off`
+# (no reload API), so a changed site takes effect by a restart, as the platform's own provisioning does
+# it: ~1-2 s for every site. So: validate first, restart ONLY if MY FOOD's site actually changed, check
+# Caddy is running afterwards, and put the previous site back (and restart again) if anything fails.
 NEW="$(mktemp)"
 sed "s|__WEB_HOSTS__|$hosts|; s|__APP_DNS__|$APP_DNS|g" "$REPO/migration-package/compose/myfood-web.caddy.tmpl" > "$NEW"
 if ! docker exec central-caddy caddy list-modules 2>/dev/null | grep -qx 'http.handlers.rate_limit'; then
   sed -i '/# BEGIN rate_limit/,/# END rate_limit/d' "$NEW"
   echo "  this server's Caddy has no rate-limit module: site served without per-address limits"
 fi
-PREV=""; [ -f "$SITE" ] && { PREV="$(mktemp)"; cp -p "$SITE" "$PREV"; }
-put_back () { if [ -n "$PREV" ]; then cp -p "$PREV" "$SITE"; else rm -f "$SITE"; fi; }
-install -m 0644 "$NEW" "$SITE"; rm -f "$NEW"
-if ! VOUT="$(docker exec central-caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1)"; then
-  put_back; echo "$VOUT" | grep -v '"level":"info"' | tail -8
-  die "the new MY FOOD site is not valid Caddy configuration; the previous one was put back, nothing reloaded"
+caddy_up () {
+  for _ in $(seq 1 20); do
+    [ "$(docker inspect -f '{{.State.Running}} {{.State.Restarting}}' central-caddy 2>/dev/null)" = "true false" ] \
+      && docker exec central-caddy caddy version >/dev/null 2>&1 && return 0; sleep 1
+  done; return 1
+}
+if [ -f "$SITE" ] && cmp -s "$NEW" "$SITE"; then
+  rm -f "$NEW"; echo "  MY FOOD site unchanged: Caddy not restarted"
+else
+  PREV=""; [ -f "$SITE" ] && { PREV="$(mktemp)"; cp -p "$SITE" "$PREV"; }
+  put_back () { if [ -n "$PREV" ]; then cp -p "$PREV" "$SITE"; else rm -f "$SITE"; fi; }
+  install -m 0644 "$NEW" "$SITE"; rm -f "$NEW"
+  if ! VOUT="$(docker exec central-caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1)"; then
+    put_back; echo "$VOUT" | grep -v '"level":"info"' | tail -8
+    die "the new MY FOOD site is not valid Caddy configuration; the previous one was put back, Caddy NOT restarted"
+  fi
+  docker restart central-caddy >/dev/null
+  if ! caddy_up; then
+    put_back; docker restart central-caddy >/dev/null; caddy_up || true
+    die "Caddy did not come back with the new MY FOOD site; the previous one was put back and Caddy restarted"
+  fi
+  [ -n "$PREV" ] && rm -f "$PREV"
+  echo "  Caddy restarted with the validated MY FOOD site (as the platform does: admin API is off)"
 fi
-if ! docker exec central-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-  put_back; docker exec central-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
-  die "Caddy refused the reload; the previous MY FOOD site was put back (other applications unaffected)"
-fi
-[ -n "$PREV" ] && rm -f "$PREV"
-echo "  Caddy reloaded with the validated MY FOOD site (no restart)"
 for _ in $(seq 1 40); do
   [ "$(docker inspect -f '{{.State.Health.Status}}' myfood-api 2>/dev/null)" = healthy ] && break; sleep 3
 done
