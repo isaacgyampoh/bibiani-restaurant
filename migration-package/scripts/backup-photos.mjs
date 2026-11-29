@@ -30,7 +30,13 @@ const missingRefs = refs.map((r) => r.p).filter((p) => !names.has(p));
 const manifest = [];
 let failed = 0;
 for (const o of objects) {
-  const res = await fetch(`${BASE}/${o.name.split('/').map(encodeURIComponent).join('/')}`);
+  // Supabase rate-limits bursts (HTTP 429): wait and retry, up to ~2 minutes per file.
+  let res;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    res = await fetch(`${BASE}/${o.name.split('/').map(encodeURIComponent).join('/')}`);
+    if (res.status !== 429 && res.status < 500) break;
+    await new Promise((r) => setTimeout(r, 1000 * 2 ** Math.min(attempt, 5)));
+  }
   if (!res.ok) {
     console.error(`FAIL ${o.name}: HTTP ${res.status}`);
     failed++;
