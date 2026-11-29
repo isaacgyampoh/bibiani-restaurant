@@ -113,6 +113,16 @@ case "$MODE" in
     echo "  repeating every 5 minutes for 12 hours (pid $!, $LOG/auth-sync-loop.log)"
     say "6. Checks"
     for h in "${HOSTS[@]}"; do curl -s --max-time 20 "https://$h/health/ready" | tee -a "$LOG/run.log" | grep -q '"environment":"production"' || die "$h is not serving production"; echo "  https://$h ready (production)"; done
+    say "7. Desktop apps 1.1.3 (sign-in at www.chefelisha.cc): released now that the switch is checked"
+    v="$(node -p "require('./apps/desktop/package.json').version")"
+    if [ "$(cat apps/desktop/release-config)" != production.server.json ]; then
+      node -e "const f='apps/desktop/package.json',p=require('./'+f),[a,b,c]=p.version.split('.').map(Number);p.version=[a,b,c+1].join('.');require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\\n')"
+      echo production.server.json > apps/desktop/release-config
+      v="$(node -p "require('./apps/desktop/package.json').version")"
+      git add apps/desktop/package.json apps/desktop/release-config
+      git commit -q -m "Desktop $v: sign-in at www.chefelisha.cc (self-hosted, after the switch-over)" && git push -q origin main
+      git tag "v$v" && git push -q origin "v$v" && echo "  tag v$v pushed: GitHub builds and publishes; installed apps update on their next restart"
+    fi
     say "DONE. Restaurant on Contabo. Supabase stays frozen (not deleted). Log: $LOG"
     ;;
   --rollback)
