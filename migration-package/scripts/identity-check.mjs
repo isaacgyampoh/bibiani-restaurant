@@ -1,4 +1,5 @@
-// Rehearsal only (inside the disposable VM, against the REHEARSAL copy, never production):
+// REHEARSALS ONLY (deploy.sh --staging --restore; never the final cutover, where refreshing a device's
+// session here would rotate the token the device still holds):
 // every login with a live session refreshes its real session token through the server's Auth, then
 // MY FOOD's API says who it is; that must match the restored records (staff, role, branch / device).
 // No token or e-mail is printed.  Env: DB (superuser URL of the rehearsal db), WEB (http://host), ANON

@@ -7,7 +7,7 @@ W=/opt/rh; WEB=www.chefelisha.rehearsal.test
 A=/srv/central/apps/myfood/.env
 get () { sed -n "s/^$2=//p" "$1" | tail -1; }
 PGPW="$(get /srv/central/.env POSTGRES_PASSWORD)"
-cp /Users/isaacgyampoh/restaurant-migration/rehearsal/identities.mjs "$W/myfood/rehearsal-identities.mjs"
+cp "$W/myfood/migration-package/scripts/identity-check.mjs" "$W/myfood/rehearsal-identities.mjs"
 node_ () { docker run --rm --network host --add-host "$WEB:127.0.0.1" -v "$W:$W" -w "$W/myfood" "$@"; }
 
 echo "### real sessions and identities (rehearsal copy)"

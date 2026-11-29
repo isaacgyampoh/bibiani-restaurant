@@ -260,6 +260,26 @@ put "$ENVF" MYFOOD_HOST_IP "$CADDY_IP"
 docker compose -p myfood_app --env-file "$APP_ENV" --env-file "$ENVF" \
   -f "$REPO/migration-package/compose/myfood.compose.yml" up -d --remove-orphans
 
+# ── 6a. product photos into the server's Storage (with a restore) ───────────
+# From /srv/myfood/incoming/photos (a photo backup: manifest.json + product-images/) when present,
+# otherwise straight from production's public bucket (read-only GETs, object list from the restored
+# database). Every file is verified by retrieval (SHA-256). Same paths, so products keep their photos.
+if [ -n "$RESTORE" ]; then
+  PH="$(mktemp -d)"
+  if [ -f /srv/myfood/incoming/photos/manifest.json ] && [ ! -L /srv/myfood/incoming/photos ]; then
+    cp -a /srv/myfood/incoming/photos/. "$PH/"; echo "  photos from the uploaded photo backup"
+  else
+    PGPW="$(get "$ROOT_DIR/.env" POSTGRES_PASSWORD)"
+    docker run --rm --network host -v "$REPO:/src:ro" -v "$PH:/photos" -w /src node:24-slim \
+      node migration-package/scripts/backup-photos.mjs "postgres://postgres:$PGPW@127.0.0.1:5432/$APP_DB" /photos \
+      || die "could not copy the photos from production's bucket (upload a photo backup to /srv/myfood/incoming/photos)"
+  fi
+  docker run --rm --network "app_${DNS_NAME}_edge" -v "$REPO:/src:ro" -v "$PH:/photos:ro" -w /src \
+    -e STORAGE_URL="http://$APP_DNS-storage:5000" -e SERVICE_KEY="$(get "$APP_ENV" SERVICE_ROLE_KEY)" node:24-slim \
+    node migration-package/scripts/upload-photos.mjs /photos || die "photos not verified in the server's Storage"
+  rm -rf "$PH"
+fi
+
 # ── 6b. MY FOOD's own nightly backup ─────────────────────────────────────
 # Besides the platform's nightly (every registered database, encrypted off-site): MY FOOD's database
 # AND its photos, every night at 02:45 UTC, checksummed, 14 days kept in /srv/myfood/backups (readable
@@ -341,4 +361,12 @@ for _ in $(seq 1 24); do
 done
 echo "  $ready"
 echo "$ready" | grep -q '"status":"ready"' || die "MY FOOD is not ready"
+# Rehearsals with production data: every login with a live session refreshes through this server's
+# Auth and MY FOOD must name the right staff member / device and branches. Never on the final cutover.
+if [ -n "$RESTORE" ] && [ "$STAGING" = 1 ]; then
+  PGPW="$(get "$ROOT_DIR/.env" POSTGRES_PASSWORD)"
+  docker run --rm --network host --add-host "${WEB_HOSTS[0]}:127.0.0.1" -v "$REPO:/src:ro" -w /src \
+    -e DB="postgres://postgres:$PGPW@127.0.0.1:5432/$APP_DB" -e WEB="$SCHEME://${WEB_HOSTS[0]}" -e ANON="$(get "$APP_ENV" ANON_KEY)" \
+    node:24-slim node migration-package/scripts/identity-check.mjs || die "carried-over logins did not all work"
+fi
 say "MY FOOD $RELEASE is running. DNS was not changed."
