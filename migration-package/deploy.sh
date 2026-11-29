@@ -390,56 +390,6 @@ CRON
   echo "  MY FOOD backups: every 5 min / hourly / off-site every 3 h / nightly 02:05 UTC (photos + config off-site)"
 fi
 
-# ── 6c. myfoodctl from this commit ───────────────────────────────────────
-# The wrapper myfood-deploy may run as root is part of the reviewed code: installed from the deployed
-# commit, root-owned, only when it changed.
-if [ -x /usr/local/sbin/myfoodctl ] && ! cmp -s "$REPO/migration-package/access/myfoodctl" /usr/local/sbin/myfoodctl; then
-  bash -n "$REPO/migration-package/access/myfoodctl" || die "myfoodctl in this commit does not parse"
-  install -m 0755 -o root -g root "$REPO/migration-package/access/myfoodctl" /usr/local/sbin/myfoodctl.new
-  mv -f /usr/local/sbin/myfoodctl.new /usr/local/sbin/myfoodctl
-  echo "  myfoodctl updated from this commit"
-fi
-
-# ── 6b. MY FOOD's own nightly backup ─────────────────────────────────────
-# Besides the platform's nightly (every registered database, encrypted off-site): MY FOOD's database
-# AND its photos, every night at 02:45 UTC, checksummed, 14 days kept in /srv/myfood/backups (readable
-# by myfood-deploy, so copies can also be taken off the server). A failure is written to status.
-if [ -d /srv/myfood/backups ]; then
-  cat > /usr/local/sbin/myfood-nightly <<'NIGHTLY'
-#!/usr/bin/env bash
-# MY FOOD nightly backup (installed by migration-package/deploy.sh). Database + photo store.
-set -uo pipefail; umask 027
-B=/srv/myfood/backups; S="$(date -u +%Y%m%dT%H%M%SZ)"; ok=1
-docker exec central-postgres pg_dump -U supabase_admin -d myfood -Fc > "$B/myfood-$S.dump" && [ -s "$B/myfood-$S.dump" ] || ok=0
-if docker volume inspect myfood_objects >/dev/null 2>&1; then
-  docker run --rm -v myfood_objects:/data:ro alpine:3.20 tar -czf - -C /data . > "$B/objects-$S.tgz" && [ -s "$B/objects-$S.tgz" ] || ok=0
-fi
-for f in "$B/myfood-$S.dump" "$B/objects-$S.tgz"; do [ -f "$f" ] && sha256sum "$f" | awk '{print $1}' > "$f.sha256"; done
-# A dump that cannot be read back is not a backup.
-docker run --rm -i postgres:17-alpine pg_restore -l < "$B/myfood-$S.dump" > /dev/null 2>&1 || ok=0
-chgrp myfood-deploy "$B"/*-"$S".* 2>/dev/null; chmod 640 "$B"/*-"$S".* 2>/dev/null
-find "$B" -maxdepth 1 -type f \( -name 'myfood-*.dump*' -o -name 'objects-*.tgz*' \) -mtime +14 -delete
-echo "$S $([ $ok = 1 ] && echo OK || echo FAILED) $(du -sh "$B" | cut -f1)" > "$B/status"; chgrp myfood-deploy "$B/status"; chmod 640 "$B/status"
-[ $ok = 1 ]
-NIGHTLY
-  chmod 0755 /usr/local/sbin/myfood-nightly
-  # Hourly: the database alone (6 MB), 48 kept, so a damaged database loses at most an hour.
-  cat > /usr/local/sbin/myfood-hourly <<'HOURLY'
-#!/usr/bin/env bash
-set -uo pipefail; umask 027
-B=/srv/myfood/backups/hourly; mkdir -p "$B"; chgrp myfood-deploy "$B"; chmod 750 "$B"; S="$(date -u +%Y%m%dT%H%M%SZ)"
-docker exec central-postgres pg_dump -U supabase_admin -d myfood -Fc > "$B/myfood-$S.dump" && [ -s "$B/myfood-$S.dump" ] \
-  && sha256sum "$B/myfood-$S.dump" | awk '{print $1}' > "$B/myfood-$S.dump.sha256" && chgrp myfood-deploy "$B"/myfood-"$S".* && chmod 640 "$B"/myfood-"$S".* \
-  || { echo "$S FAILED" > "$B/status"; exit 1; }
-ls -1t "$B"/myfood-*.dump | tail -n +49 | while read -r f; do rm -f "$f" "$f.sha256"; done
-echo "$S OK" > "$B/status"; chgrp myfood-deploy "$B/status"; chmod 640 "$B/status"
-HOURLY
-  chmod 0755 /usr/local/sbin/myfood-hourly
-  printf '# MY FOOD backups (migration-package/deploy.sh)\n45 2 * * * root /usr/local/sbin/myfood-nightly >> /var/log/myfood-nightly.log 2>&1\n5 * * * * root /usr/local/sbin/myfood-hourly >> /var/log/myfood-hourly.log 2>&1\n' > /etc/cron.d/myfood-backup
-  chmod 0644 /etc/cron.d/myfood-backup
-  echo "  MY FOOD backups: nightly 02:45 UTC (database + photos, 14 days), hourly database (48 kept)"
-fi
-
 # Keep only this release's MY FOOD images (each deploy builds new ones; the shared disk is not ours).
 cur_rel="$RELEASE"
 for img in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^myfood-(api|web):' | grep -v ":$cur_rel$"); do
