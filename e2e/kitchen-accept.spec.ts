@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { type Browser, expect, type Page, test } from '@playwright/test';
-import { usePasswordSignIn } from './support';
+import { openTable, usePasswordSignIn } from './support';
 
 /**
  * Kitchen workflow NEW -> ACCEPT -> START -> READY -> DONE in the real UI (2026-10-01): a Dining
@@ -59,7 +59,7 @@ async function pairedScreen(browser: Browser, deviceName: string): Promise<Page>
 /** A Dining order at a table from the POS; returns its number. */
 async function diningOrder(pos: Page, table: string, products: string[]): Promise<string> {
   await pos.getByRole('tab', { name: 'Dining' }).click();
-  await pos.locator('.table-card', { hasText: new RegExp(`^${table}`) }).click();
+  await openTable(pos, table);
   for (const p of products) await pos.getByRole('button', { name: new RegExp(`^${p}`) }).click();
   await pos.getByRole('button', { name: 'Send to kitchen' }).click();
   const header = pos.locator('.cart strong').first();

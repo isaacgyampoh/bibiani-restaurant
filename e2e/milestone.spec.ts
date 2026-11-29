@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { type Browser, expect, type Page, test } from '@playwright/test';
 import postgres from 'postgres';
-import { usePasswordSignIn } from './support';
+import { openTable, usePasswordSignIn } from './support';
 
 /**
  * Milestone scenarios A and B through the real UI: POS (staff login), four
@@ -100,7 +100,7 @@ test.describe
     test('Scenario A — Table 12, four stations, split payment, served, completed', async ({ browser }) => {
       const pos = await signedInPage(browser, 'waiter');
       await pos.getByRole('tab', { name: 'Dining' }).click();
-      await pos.locator('.table-card', { hasText: /^12/ }).click();
+      await openTable(pos, 12);
       await addProduct(pos, 'Jollof Rice', 2);
       await addProduct(pos, 'Grilled Chicken', 2);
       await addProduct(pos, 'Meat Pie', 2);
