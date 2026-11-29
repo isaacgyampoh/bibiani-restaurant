@@ -13,6 +13,7 @@ import {
   SupabaseImageStore,
   sha256Fingerprinter,
   systemClock,
+  TransitionTokenVerifier,
 } from '@rp/infrastructure';
 import { createHttpApp } from './http/app';
 import { createReadiness } from './http/health';
@@ -25,6 +26,16 @@ export function compose(env: Record<string, string | undefined> = process.env) {
     return value;
   };
   const supabaseUrl = required('SUPABASE_URL');
+  // Moving off hosted Supabase: also accept sessions the hosted project issued, verified with its
+  // published keys given here (AUTH_TRANSITION_JWKS), until every screen has reloaded. Off when unset.
+  const transition = (primary: JwksTokenVerifier) =>
+    env.AUTH_TRANSITION_SUPABASE_URL && env.AUTH_TRANSITION_JWKS
+      ? new TransitionTokenVerifier(
+          primary,
+          env.AUTH_TRANSITION_SUPABASE_URL,
+          JSON.parse(env.AUTH_TRANSITION_JWKS),
+        )
+      : primary;
   const logger = createJsonLogger({
     service: 'api',
     env: env.APP_ENV ?? 'development',
@@ -58,10 +69,12 @@ export function compose(env: Record<string, string | undefined> = process.env) {
   const http = createHttpApp({
     app,
     // Self-hosted Auth (VPS) signs with a per-application secret; hosted Supabase publishes keys.
-    verifier: new JwksTokenVerifier(supabaseUrl, undefined, {
-      jwtSecret: env.AUTH_JWT_SECRET || undefined,
-      issuer: env.AUTH_JWT_ISSUER || undefined,
-    }),
+    verifier: transition(
+      new JwksTokenVerifier(supabaseUrl, undefined, {
+        jwtSecret: env.AUTH_JWT_SECRET || undefined,
+        issuer: env.AUTH_JWT_ISSUER || undefined,
+      }),
+    ),
     resolver: new PgPrincipalResolver(db),
     logger,
     allowedOrigins: (env.ALLOWED_ORIGINS ?? '')

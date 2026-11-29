@@ -157,6 +157,15 @@ fi
 RELEASE="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || date -u +%Y%m%d%H%M)"
 put "$ENVF" MYFOOD_SUPABASE_URL "$SCHEME://${WEB_HOSTS[0]}"   # same origin: Auth/Storage/Realtime under the web address
 put "$ENVF" MYFOOD_APP_URL "$SCHEME://${WEB_HOSTS[0]}"
+# Sessions issued by the hosted Supabase project stay valid until screens reload (its PUBLIC signing
+# keys, committed in compose/supabase-transition-jwks.json). Remove the file to end the transition.
+TJ="$REPO/migration-package/compose/supabase-transition-jwks.json"
+if [ -f "$TJ" ]; then
+  put "$ENVF" MYFOOD_TRANSITION_SUPABASE_URL "https://lgoirbfyspuflqekrcgp.supabase.co"
+  put "$ENVF" MYFOOD_TRANSITION_JWKS "$(tr -d '\n' < "$TJ")"
+else
+  put "$ENVF" MYFOOD_TRANSITION_SUPABASE_URL ""; put "$ENVF" MYFOOD_TRANSITION_JWKS ""
+fi
 put "$ENVF" MYFOOD_WEB_HOST "${WEB_HOSTS[0]}"
 put "$ENVF" MYFOOD_RELEASE "$RELEASE"
 put "$ENVF" MYFOOD_APP_ENV "$([ $STAGING = 1 ] && echo staging || echo production)"
@@ -278,6 +287,16 @@ if [ -n "$RESTORE" ]; then
     -e STORAGE_URL="http://$APP_DNS-storage:5000" -e SERVICE_KEY="$(get "$APP_ENV" SERVICE_ROLE_KEY)" node:24-slim \
     node migration-package/scripts/upload-photos.mjs /photos || die "photos not verified in the server's Storage"
   rm -rf "$PH"
+fi
+
+# ── 6c. myfoodctl from this commit ───────────────────────────────────────
+# The wrapper myfood-deploy may run as root is part of the reviewed code: installed from the deployed
+# commit, root-owned, only when it changed.
+if [ -x /usr/local/sbin/myfoodctl ] && ! cmp -s "$REPO/migration-package/access/myfoodctl" /usr/local/sbin/myfoodctl; then
+  bash -n "$REPO/migration-package/access/myfoodctl" || die "myfoodctl in this commit does not parse"
+  install -m 0755 -o root -g root "$REPO/migration-package/access/myfoodctl" /usr/local/sbin/myfoodctl.new
+  mv -f /usr/local/sbin/myfoodctl.new /usr/local/sbin/myfoodctl
+  echo "  myfoodctl updated from this commit"
 fi
 
 # ── 6b. MY FOOD's own nightly backup ─────────────────────────────────────

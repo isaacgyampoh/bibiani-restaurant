@@ -1,4 +1,11 @@
-import { createRemoteJWKSet, type JWTVerifyGetKey, jwtVerify } from 'jose';
+import {
+  createLocalJWKSet,
+  createRemoteJWKSet,
+  decodeJwt,
+  type JSONWebKeySet,
+  type JWTVerifyGetKey,
+  jwtVerify,
+} from 'jose';
 
 export interface VerifiedToken {
   authUserId: string;
@@ -67,5 +74,38 @@ export class JwksTokenVerifier implements AccessTokenVerifier {
       if (error instanceof InvalidTokenError) throw error;
       throw new InvalidTokenError((error as Error).message);
     }
+  }
+}
+
+/**
+ * Moving from hosted Supabase to the self-hosted Auth: screens and desktop apps that were open
+ * before the switch still hold sessions issued by the hosted project, until they reload or update.
+ * During that transition both are accepted: the server's own tokens (primary, HS256) and tokens the
+ * HOSTED project signed with its published keys (given as a static key set, so no call to Supabase is
+ * needed). The token's issuer picks the verifier and each verifier still checks its own issuer and
+ * algorithms, so a token cannot choose a weaker check. Removing the transition settings ends it.
+ */
+export class TransitionTokenVerifier implements AccessTokenVerifier {
+  private readonly hosted: JwksTokenVerifier;
+  private readonly hostedIssuer: string;
+
+  constructor(
+    private readonly primary: AccessTokenVerifier,
+    hostedSupabaseUrl: string,
+    hostedKeys: JSONWebKeySet,
+  ) {
+    const base = hostedSupabaseUrl.replace(/\/+$/, '');
+    this.hostedIssuer = `${base}/auth/v1`;
+    this.hosted = new JwksTokenVerifier(base, createLocalJWKSet(hostedKeys));
+  }
+
+  verify(token: string): Promise<VerifiedToken> {
+    let iss: unknown;
+    try {
+      iss = decodeJwt(token).iss;
+    } catch {
+      return Promise.reject(new InvalidTokenError('malformed'));
+    }
+    return iss === this.hostedIssuer ? this.hosted.verify(token) : this.primary.verify(token);
   }
 }

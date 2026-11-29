@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# myfoodctl -- the ONLY command myfood-deploy may run as root. First installed by
+# install-myfood-access.sh; from then on deploy.sh installs this file from the deployed commit (so it
+# changes only through reviewed commits on main, the same code deploy.sh itself runs as root).
+# Acts on MY FOOD alone: its compose project (myfood_app), its platform services (app_myfood),
+# its database (myfood), its folders. Code is deployed only from commits on the main branch of the
+# public repository github.com/isaacgyampoh/bibiani-restaurant, so this key cannot run arbitrary code.
+set -euo pipefail
+umask 077
+REPO_URL=https://github.com/isaacgyampoh/bibiani-restaurant.git
+STATE=/var/lib/myfood; SRC=$STATE/src; SEC=$STATE/secrets; HOME_D=/srv/myfood
+ALLOWED_HOSTS=" myfood.169-58-120-116.sslip.io www.chefelisha.cc chefelisha.cc "
+SECRET_NAMES=" PIN_PEPPER R2_BUCKET R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_REGION "
+die () { echo "myfoodctl: $*" >&2; exit 2; }
+git_ () { if command -v git >/dev/null; then git "$@"; else docker run --rm -v "$STATE:$STATE" -w "$PWD" alpine/git:v2.47.2 "$@"; fi; }
+ours () { docker ps -a --format '{{.Names}}' | grep -E '^(myfood-|myfood\.)' || true; }
+
+case "${1:-}" in
+  status)
+    docker ps -a --filter name=myfood --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
+    curl -s --max-time 10 --resolve "myfood.169-58-120-116.sslip.io:443:127.0.0.1" https://myfood.169-58-120-116.sslip.io/health/ready 2>/dev/null || true; echo
+    ;;
+  audit)   # read-only server overview: capacity, names and sizes only, no other application's data
+    echo "== host"; nproc; free -m; df -h / | tail -1; uptime
+    echo "== containers"; docker ps -a --format '{{.Names}}\t{{.Status}}' | sort
+    echo "== memory per container"; docker stats --no-stream --format '{{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' | sort
+    echo "== networks"; docker network ls --format '{{.Name}}' | sort | tr '\n' ' '; echo
+    echo "== databases (size)"; docker exec central-postgres psql -U supabase_admin -d postgres -Atc \
+      "select datname, pg_size_pretty(pg_database_size(datname)) from pg_database where not datistemplate order by 1"
+    echo "== postgres"; docker exec central-postgres psql -U supabase_admin -d postgres -Atc "select version()"
+    echo "== caddy"; docker exec central-caddy caddy version; ls /srv/central/compose/caddy-sites/
+    docker exec central-caddy caddy list-modules 2>/dev/null | grep -c rate_limit | sed 's/^/rate_limit module: /'
+    echo "== platform"; ls /srv/central/apps; ls /srv/central/scripts | tr '\n' ' '; echo
+    echo "== backups"; ls -la /srv/central/backups 2>/dev/null | tail -8; [ -f /srv/central/backup-offsite.env ] && echo "off-site: configured" || echo "off-site: not configured"
+    grep -h -v '^#' /etc/cron.d/central* 2>/dev/null | grep . || true
+    echo "== firewall"; ufw status 2>/dev/null | head -8 || true
+    ;;
+  logs)
+    case "${2:-}" in api|web) c="myfood-$2";; auth|storage) c="myfood-$2";; realtime) c="myfood.realtime";; *) die "logs {api|web|auth|storage|realtime} [lines]";; esac
+    docker logs --tail "${3:-200}" "$c" 2>&1 ;;
+  set-secret)   # value on stdin, never on the command line
+    n="${2:-}"; case "$SECRET_NAMES" in *" $n "*) ;; *) die "set-secret one of:$SECRET_NAMES";; esac
+    v="$(tr -d '\r\n')"; [ -n "$v" ] || die "empty value"; printf '%s' "$v" > "$SEC/$n"; chmod 600 "$SEC/$n"; echo "$n stored (root only)" ;;
+  deploy)       # deploy <full commit on main> --host H [--host H] [--staging] [--restore <file in /srv/myfood/incoming>]
+    sha="${2:-}"; [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "deploy needs a full 40-character commit"; shift 2
+    args=(); hosts=0; restore=""
+    while [ $# -gt 0 ]; do case "$1" in
+      --host) case "$ALLOWED_HOSTS" in *" ${2:-x} "*) ;; *) die "host not allowed: ${2:-}";; esac; args+=(--web-host "$2"); hosts=1; shift 2;;
+      --staging) args+=(--staging); shift;;
+      --restore) f="$HOME_D/incoming/$(basename "${2:-}")"; if [ ! -f "$f" ] || [ -L "$f" ]; then die "no such upload: ${2:-}"; fi; restore="$f"; shift 2;;
+      *) die "unknown option $1";; esac; done
+    [ "$hosts" = 1 ] || die "at least one --host"
+    [ -d "$SRC/.git" ] || git_ clone -q "$REPO_URL" "$SRC"
+    cd "$SRC"; git_ fetch -q origin main
+    git_ merge-base --is-ancestor "$sha" origin/main || die "$sha is not on main"
+    git_ -c advice.detachedHead=false checkout -q --force "$sha"; echo "code at $(git_ rev-parse --short HEAD)"
+    for n in R2_BUCKET R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_REGION; do
+      if [ -f "$SEC/$n" ]; then export "MYFOOD_$n=$(cat "$SEC/$n")"; fi; done
+    if [ -f "$SEC/PIN_PEPPER" ]; then args+=(--pin-pepper-file "$SEC/PIN_PEPPER"); fi
+    if [ -n "$restore" ]; then
+      for x in "" .sha256 .fingerprint.json; do if [ ! -f "$restore$x" ] || [ -L "$restore$x" ]; then die "missing $restore$x"; fi; done
+      mkdir -p "$STATE/restore"; for x in "" .sha256 .fingerprint.json; do install -m 600 "$restore$x" "$STATE/restore/"; done
+      args+=(--restore "$STATE/restore/$(basename "$restore")")
+    fi
+    exec "$SRC/migration-package/deploy.sh" --realtime "${args[@]}" ;;
+  backup)       # dump of MY FOOD's database only, checksummed, readable by myfood-deploy for checking
+    f="$HOME_D/backups/myfood-$(date -u +%Y%m%dT%H%M%SZ).dump"
+    docker exec central-postgres pg_dump -U supabase_admin -d myfood -Fc > "$f"
+    sha256sum "$f" | awk '{print $1}' > "$f.sha256"; chgrp myfood-deploy "$f" "$f.sha256"; chmod 640 "$f" "$f.sha256"
+    ls -la "$f"; cat "$f.sha256" ;;
+  auth-sync)    # sign-in sessions from the hosted project, uploaded to /srv/myfood/incoming/auth-sync
+    [ -d "$SRC/.git" ] || die "deploy first"
+    d="$HOME_D/incoming/auth-sync"; if [ ! -d "$d" ] || [ -L "$d" ]; then die "no $d"; fi
+    exec "$SRC/migration-package/scripts/auth-sync-apply.sh" "$d" ;;
+  status-backups)
+    cat "$HOME_D/backups/status" 2>/dev/null || echo "no nightly backup yet"; ls -la "$HOME_D/backups" | tail -6 ;;
+  stop|start)   # MY FOOD's own containers only
+    for c in $(ours); do docker "$1" "$c" >/dev/null; echo "$1 $c"; done ;;
+  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|status-backups|stop|start}"; exit 2 ;;
+esac
