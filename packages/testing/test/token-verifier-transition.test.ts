@@ -22,7 +22,7 @@ async function setup() {
     HOSTED,
     { keys: [jwk] },
   );
-  const es = (key: CryptoKey, issuer: string) =>
+  const es = (key: Awaited<ReturnType<typeof generateKeyPair>>['privateKey'], issuer: string) =>
     new SignJWT(claims)
       .setProtectedHeader({ alg: 'ES256', kid: 'k1' })
       .setSubject('user-1')
