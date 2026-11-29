@@ -45,7 +45,11 @@ preflight () {
   "${SSH[@]}" 'sudo -n myfoodctl status-backups' > "$LOG/backups.txt" || die "cannot read the server's backup status"
   grep -E '^/srv/myfood/backups/snapshots +[0-9TZ]+ OK' "$LOG/backups.txt" >/dev/null || die "5-minute snapshots are not OK"
   grep -E '^off-site +[0-9TZ]+ offsite OK' "$LOG/backups.txt" >/dev/null || die "the last off-site backup is not OK"
-  echo "  server backups: $(grep -E 'snapshots|off-site' "$LOG/backups.txt" | awk '{print $2, $3}' | paste -sd ';' -)"
+  age_min () { python3 -c "import datetime,sys;t=datetime.datetime.strptime(sys.argv[1],'%Y%m%dT%H%M%SZ').replace(tzinfo=datetime.timezone.utc);print(int((datetime.datetime.now(datetime.timezone.utc)-t).total_seconds()//60))" "$1"; }
+  snap="$(awk '$1=="/srv/myfood/backups/snapshots"{print $2}' "$LOG/backups.txt")"; off="$(awk '$1=="off-site"{print $2}' "$LOG/backups.txt")"
+  [ "$(age_min "$snap")" -le 10 ] || die "newest 5-minute snapshot is $(age_min "$snap") minutes old"
+  [ "$(age_min "$off")" -le 240 ] || die "newest off-site backup is $(age_min "$off") minutes old"
+  echo "  server backups: snapshot $(age_min "$snap") min old, off-site $(age_min "$off") min old"
   [ "$(cf "https://api.cloudflare.com/client/v4/accounts/$A/workers/domains" | python3 -c "import sys,json;print(sum(1 for d in json.load(sys.stdin)['result'] if d['hostname'] in ('www.chefelisha.cc','chefelisha.cc') and d['service']=='$WORKER'))")" = 2 ] \
     || echo "  note: the Worker does not hold both names (already switched?)"
   padmin -c "select 'supabase: rp_api can log in: ' || rolcanlogin from pg_roles where rolname = 'rp_api'" || die "cannot reach production as admin"
