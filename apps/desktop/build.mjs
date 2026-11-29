@@ -35,7 +35,8 @@ if (channel !== 'production' && channel !== 'test')
   throw new Error('Choose the channel explicitly: --channel production, or --channel test');
 // Public values: from --env (e.g. .env.staging for a test build), or for production the committed
 // public config (apps/desktop/production.public.json), which repository variables may override.
-const publicConfig = JSON.parse(readFileSync(join(here, 'production.public.json'), 'utf8'));
+// From the switch-over to the self-hosted server: --config production.server.json (CUTOVER.md).
+const publicConfig = JSON.parse(readFileSync(join(here, arg('config', 'production.public.json')), 'utf8'));
 const envArg = arg('env', null);
 const envFile = envArg ? resolve(root, envArg) : null;
 const cloudUrl = arg('cloud', publicConfig.cloudUrl).replace(/\/$/, '');
@@ -68,8 +69,9 @@ if (keyRole !== 'anon')
 
 const supabaseHost = new URL(env.VITE_SUPABASE_URL).host;
 if (channel === 'production') {
-  if (supabaseHost !== `${PRODUCTION_SUPABASE_REF}.supabase.co`)
-    throw new Error(`A production hub must use the production Supabase project, not ${supabaseHost}`);
+  // The hosted production project, or (self-hosted, from the switch-over) the cloud address itself.
+  if (supabaseHost !== `${PRODUCTION_SUPABASE_REF}.supabase.co` && supabaseHost !== new URL(cloudUrl).host)
+    throw new Error(`A production hub must use the production Supabase project or ${new URL(cloudUrl).host}, not ${supabaseHost}`);
   if (!cloudUrl.startsWith('https://')) throw new Error('A production hub must talk to the cloud over https');
   const health = await fetch(`${cloudUrl}/health/ready`, { signal: AbortSignal.timeout(20_000) })
     .then((r) => r.json())

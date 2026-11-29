@@ -49,14 +49,15 @@ jobs:
 
       - name: Build app (production channel)
         working-directory: apps/desktop
-        run: node build.mjs --channel production ${{ env.ENV_ARG }}
+        run: node build.mjs --channel production --config "$(cat release-config)" ${{ env.ENV_ARG }}
 
       - name: Check the build is production (and not staging)
         shell: bash
         working-directory: apps/desktop
         run: |
           grep -q '"channel":"production"' app/build-info.json
-          grep -q 'lgoirbfyspuflqekrcgp.supabase.co' app/main.cjs
+          # The hosted production project, or (from the switch-over, release-config) the restaurant's own address.
+          grep -qE 'lgoirbfyspuflqekrcgp\.supabase\.co|https://www\.chefelisha\.cc' app/main.cjs
           if grep -rq 'impairlsvhkumjzhjhti\|restaurant-management-staging' app/main.cjs app/web; then
             echo "::error::Staging values found in a production build"; exit 1
           fi

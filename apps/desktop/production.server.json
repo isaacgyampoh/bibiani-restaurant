@@ -1,0 +1,6 @@
+{
+  "$comment": "PUBLIC client values for the self-hosted production server (Contabo), from 1.1.3: sign-in, photos and realtime at the restaurant's own address. The anon key is the public one every browser receives from that server. Never put the service-role / secret key here. Release ONLY after the switch-over (CUTOVER.md): before it, www.chefelisha.cc has no /auth/v1.",
+  "supabaseUrl": "https://www.chefelisha.cc",
+  "supabaseAnonKey": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk1OTg2OTIyLCJleHAiOjIxMTEzNDY5MjJ9.cf8lOs5KkFf31xbTUwpicVWYZuUPhVukx7YJ5AeiHoY",
+  "cloudUrl": "https://www.chefelisha.cc"
+}

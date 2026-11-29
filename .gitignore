@@ -27,3 +27,4 @@ apps/desktop/electron-builder.printing.generated.json
 .production-archives/
 .cloudflare/
 .dev.vars
+__pycache__/
