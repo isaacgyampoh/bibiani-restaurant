@@ -72,6 +72,10 @@ jobs:
           # disposable runner only, comment lines are skipped; the stack's own build is unchanged.
           sed -i "s|awk '/image: caddy:/|awk '!/^[[:space:]]*#/ \&\& /image: caddy:/|" platform/deploy/bootstrap.sh
           grep -n "CADDY_IMG=" platform/deploy/bootstrap.sh
+          # Second fresh-bootstrap defect: compose/caddy/ (the rate-limit build) is not copied to
+          # /srv/central, so the stack cannot build its Caddy. Build it first from the platform's own
+          # Dockerfile; compose then finds the image and does not build.
+          sudo docker build -q -t central/caddy-ratelimit:2.11.9 platform/deploy/compose/caddy
           sudo platform/deploy/bootstrap.sh --acme-email staging@example.invalid --yes --no-firewall
           echo "127.0.0.1 $SUPA $WEB" | sudo tee -a /etc/hosts
 

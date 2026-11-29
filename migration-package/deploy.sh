@@ -70,6 +70,19 @@ put () { # KEY VALUE into the mode-600 file, never echoed
 say "1. Provisioning Auth and Storage$([ $REALTIME = 1 ] && echo ' and Realtime') for $NAME at ${WEB_HOSTS[0]}"
 # Provisioned under the restaurant's OWN address: Auth builds email links (recovery, invitations)
 # and token issuers from it, and the browser reaches Auth/Storage/Realtime same-origin there.
+# MY FOOD's own two networks (the platform's per-application model since 2026-11-24). A server whose
+# platform copy predates provision-app.sh creating them would fail with "declared as external, but
+# could not be found", so they are made here first, idempotently; the shared PostgreSQL joins with
+# the aliases Auth and Realtime resolve it by (without them both crash-loop), Caddy joins plain.
+DNS_NAME="$(printf '%s' "$NAME" | tr '_' '-')"
+for net in "app_${DNS_NAME}_db" "app_${DNS_NAME}_edge"; do
+  docker network inspect "$net" >/dev/null 2>&1 || docker network create --label "central.app=$NAME" "$net" >/dev/null
+done
+docker inspect -f '{{json .NetworkSettings.Networks}}' central-postgres | grep -q "\"app_${DNS_NAME}_db\"" \
+  || docker network connect --alias postgres --alias db "app_${DNS_NAME}_db" central-postgres
+docker inspect -f '{{json .NetworkSettings.Networks}}' central-caddy | grep -q "\"app_${DNS_NAME}_edge\"" \
+  || docker network connect "app_${DNS_NAME}_edge" central-caddy
+echo "  networks app_${DNS_NAME}_db, app_${DNS_NAME}_edge (MY FOOD only)"
 PROV=(--name "$NAME" --domain "${WEB_HOSTS[0]}" --auth --storage)
 [ "$REALTIME" = 1 ] && PROV+=(--realtime)
 "$ROOT_DIR/provision-app.sh" "${PROV[@]}"
@@ -224,8 +237,28 @@ rm -f "$ROOT_DIR/compose/caddy-sites/myfood-web.caddy"
 SITE="$ROOT_DIR/compose/caddy-sites/$APP_DNS.caddy"
 hosts="$(printf '%s, ' "${WEB_HOSTS[@]}" | sed 's/, $//')"
 [ "$PLAIN" = 1 ] && hosts="$(printf 'http://%s, ' "${WEB_HOSTS[@]}" | sed 's/, $//')"
-sed "s|__WEB_HOSTS__|$hosts|; s|__APP_DNS__|$APP_DNS|g" "$REPO/migration-package/compose/myfood-web.caddy.tmpl" > "$SITE"
-docker exec central-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || docker restart central-caddy >/dev/null
+# The shared Caddy serves EVERY application on this server: it is never restarted from here. The new
+# site is validated in place first; if validation or the reload fails, the previous file is put back
+# (Caddy keeps serving its last good configuration throughout) and the deploy stops.
+NEW="$(mktemp)"
+sed "s|__WEB_HOSTS__|$hosts|; s|__APP_DNS__|$APP_DNS|g" "$REPO/migration-package/compose/myfood-web.caddy.tmpl" > "$NEW"
+if ! docker exec central-caddy caddy list-modules 2>/dev/null | grep -qx 'http.handlers.rate_limit'; then
+  sed -i '/# BEGIN rate_limit/,/# END rate_limit/d' "$NEW"
+  echo "  this server's Caddy has no rate-limit module: site served without per-address limits"
+fi
+PREV=""; [ -f "$SITE" ] && { PREV="$(mktemp)"; cp -p "$SITE" "$PREV"; }
+put_back () { if [ -n "$PREV" ]; then cp -p "$PREV" "$SITE"; else rm -f "$SITE"; fi; }
+install -m 0644 "$NEW" "$SITE"; rm -f "$NEW"
+if ! VOUT="$(docker exec central-caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile 2>&1)"; then
+  put_back; echo "$VOUT" | grep -v '"level":"info"' | tail -8
+  die "the new MY FOOD site is not valid Caddy configuration; the previous one was put back, nothing reloaded"
+fi
+if ! docker exec central-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+  put_back; docker exec central-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+  die "Caddy refused the reload; the previous MY FOOD site was put back (other applications unaffected)"
+fi
+[ -n "$PREV" ] && rm -f "$PREV"
+echo "  Caddy reloaded with the validated MY FOOD site (no restart)"
 for _ in $(seq 1 40); do
   [ "$(docker inspect -f '{{.State.Health.Status}}' myfood-api 2>/dev/null)" = healthy ] && break; sleep 3
 done

@@ -12,6 +12,7 @@ __WEB_HOSTS__ {
 	# Per client address, as the platform's own sites (needs its rate-limit Caddy build). Every till,
 	# kitchen screen and phone in the restaurant shares ONE public address, so the general limits sit
 	# far above real use and only stop floods; sign-in and pairing are tighter. Over a limit: 429.
+	# BEGIN rate_limit (left out by deploy.sh when the server's Caddy lacks the module)
 	rate_limit {
 		zone signin {
 			match {
@@ -46,6 +47,7 @@ __WEB_HOSTS__ {
 			window 1m
 		}
 	}
+	# END rate_limit
 
 	@api path /v1/* /health /health/*
 	handle @api {
