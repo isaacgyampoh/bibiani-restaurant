@@ -36,13 +36,26 @@ jobs:
     timeout-minutes: 150
     env:
       SUPA: supabase-myfood.staging.test
+      # isaacgyampoh/everytinroom-pos main on 2026-11-24, reviewed; change only to another reviewed commit.
+      PLATFORM_SHA: f3e8b61203fc735e29f108cd112a587d12ea46e1
       WEB: www-myfood.staging.test
     steps:
       - uses: actions/checkout@v4
+      # The platform repository is PRIVATE: read with a read-only deploy key (secret PLATFORM_DEPLOY_KEY,
+      # authorised 2026-11-29), at a pinned, reviewed commit, against GitHub's published host key only.
       - uses: actions/checkout@v4
         with:
           repository: isaacgyampoh/everytinroom-pos
+          ref: ${{ env.PLATFORM_SHA }}
           path: platform
+          ssh-key: ${{ secrets.PLATFORM_DEPLOY_KEY }}
+          ssh-strict: true
+          ssh-known-hosts: github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          persist-credentials: false
+      - name: Platform is exactly the pinned commit
+        run: |
+          got=$(git -C platform rev-parse HEAD); echo "platform at $got"
+          test "$got" = "$PLATFORM_SHA"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -58,13 +71,16 @@ jobs:
 
       - name: S3 stand-in for Cloudflare R2 (SeaweedFS, as the platform's own test)
         run: |
-          sudo docker run -d --name staging-s3 --network central_edge chrislusf/seaweedfs:4.52 \
+          # On MY FOOD's own edge network (the platform creates it if missing; created here first so the
+          # stand-in exists before Storage starts), as R2 would be reachable only by MY FOOD's Storage.
+          sudo docker network create --label central.app=myfood app_myfood_edge >/dev/null
+          sudo docker run -d --name staging-s3 --network app_myfood_edge chrislusf/seaweedfs:4.52 \
             server -s3 -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=64
           for i in $(seq 1 40); do
-            c=$(sudo docker run --rm --network central_edge curlimages/curl:8.11.1 -s -o /dev/null -w '%{http_code}' http://staging-s3:8333/ || true)
+            c=$(sudo docker run --rm --network app_myfood_edge curlimages/curl:8.11.1 -s -o /dev/null -w '%{http_code}' http://staging-s3:8333/ || true)
             case "$c" in 200|403|404) break ;; esac; sleep 3
           done
-          sudo docker run --rm --network central_edge curlimages/curl:8.11.1 -s -X PUT http://staging-s3:8333/myfood-images
+          sudo docker run --rm --network app_myfood_edge curlimages/curl:8.11.1 -s -X PUT http://staging-s3:8333/myfood-images
 
       - name: 2. Deploy MY FOOD
         env:
@@ -198,11 +214,25 @@ jobs:
 
       - name: Evidence
         if: always()
+        # Never fails, whatever stage the run stopped at: each item is collected only if it exists.
         run: |
-          mkdir -p evidence && cp /tmp/deploy-*.log /tmp/e2e-*.log /tmp/cors.txt evidence/ 2>/dev/null || true
-          for c in myfood-api myfood.realtime myfood-auth; do sudo docker logs "$c" > "evidence/$c.log" 2>&1 || true; done
-          find test-results -name error-context.md 2>/dev/null | while read f; do cp "$f" "evidence/$(basename "$(dirname "$f")").md"; done
-          find ~/restaurant-migration -path '*evidence/*' \( -name '*.txt' -o -name '*.log' \) -exec cp {} evidence/ \; 2>/dev/null || true
+          set +e +o pipefail
+          mkdir -p evidence/traces
+          for f in /tmp/deploy-*.log /tmp/e2e-*.log /tmp/cors.txt /tmp/neg.log; do [ -f "$f" ] && cp "$f" evidence/; done
+          for c in myfood-api myfood-web myfood.realtime myfood-auth myfood-storage central-caddy; do
+            sudo docker logs "$c" > "evidence/$c.log" 2>&1 || rm -f "evidence/$c.log"
+          done
+          if [ -d test-results ]; then
+            find test-results -name error-context.md | while read -r f; do cp "$f" "evidence/$(basename "$(dirname "$f")").md"; done
+            find test-results -name trace.zip | while read -r f; do cp "$f" "evidence/traces/$(basename "$(dirname "$f")").zip"; done
+          fi
+          [ -d ~/restaurant-migration ] && find ~/restaurant-migration -path '*evidence/*' \( -name '*.txt' -o -name '*.log' -o -name '*.json' \) -exec cp {} evidence/ \;
+          # Never ship secrets: test values and account files are not copied; check nothing slipped in.
+          if [ -f .env.vps ]; then
+            while IFS= read -r line; do v="${line#*=}"; [ ${#v} -ge 12 ] && grep -rlF -- "$v" evidence/ | xargs -r rm -f; done < .env.vps
+          fi
+          ls -la evidence | head -80
+          exit 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:

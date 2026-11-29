@@ -9,6 +9,44 @@ __WEB_HOSTS__ {
 	import security_headers
 	encode zstd gzip
 
+	# Per client address, as the platform's own sites (needs its rate-limit Caddy build). Every till,
+	# kitchen screen and phone in the restaurant shares ONE public address, so the general limits sit
+	# far above real use and only stop floods; sign-in and pairing are tighter. Over a limit: 429.
+	rate_limit {
+		zone signin {
+			match {
+				path /auth/v1/token /auth/v1/recover /auth/v1/otp /v1/auth/*
+			}
+			key {client_ip}
+			events 300
+			window 1m
+		}
+		zone pairing {
+			match {
+				path /v1/devices/pair /v1/devices/pairing-requests /v1/devices/pairing-requests/*
+			}
+			key {client_ip}
+			events 600
+			window 1m
+		}
+		zone api {
+			match {
+				path /v1/*
+			}
+			key {client_ip}
+			events 6000
+			window 1m
+		}
+		zone storage {
+			match {
+				path /storage/v1/*
+			}
+			key {client_ip}
+			events 3000
+			window 1m
+		}
+	}
+
 	@api path /v1/* /health /health/*
 	handle @api {
 		reverse_proxy myfood-api:8787
@@ -40,5 +78,25 @@ __WEB_HOSTS__ {
 	}
 	handle {
 		reverse_proxy myfood-web:80
+	}
+
+	# On the host (/srv/central/logs/caddy), so it survives Caddy being recreated. One-time and key
+	# values that can travel in a URL never reach it.
+	log {
+		output file /var/log/caddy/__APP_DNS__-web.log {
+			roll_size 10MiB
+			roll_keep 5
+		}
+		format filter {
+			request>uri query {
+				replace token REDACTED
+				replace apikey REDACTED
+				replace access_token REDACTED
+				replace refresh_token REDACTED
+			}
+			request>headers>Authorization replace REDACTED
+			request>headers>Apikey replace REDACTED
+			request>headers>Cookie replace REDACTED
+		}
 	}
 }

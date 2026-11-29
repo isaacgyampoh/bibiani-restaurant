@@ -35,7 +35,7 @@ services:
     deploy:
       resources:
         limits: { memory: 384M }
-    networks: [central_db, central_edge]
+    networks: [app_db, app_edge]
 
   web:
     image: myfood-web:${MYFOOD_RELEASE:?}
@@ -45,8 +45,10 @@ services:
     deploy:
       resources:
         limits: { memory: 64M }
-    networks: [central_edge]
+    networks: [app_edge]
 
+# MY FOOD's OWN networks, created by the platform's provision-app.sh (since 2026-11-24 each application
+# has its own pair; the shared Caddy and PostgreSQL join them, no other application's containers do).
 networks:
-  central_db: { external: true, name: central_db }
-  central_edge: { external: true, name: central_edge }
+  app_db: { external: true, name: "app_${APP_DNS:?}_db" }
+  app_edge: { external: true, name: "app_${APP_DNS:?}_edge" }
