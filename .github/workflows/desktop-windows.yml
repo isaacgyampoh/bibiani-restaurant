@@ -84,14 +84,14 @@ jobs:
       # MY FOOD Printing: the print program for a restaurant PC (same guards as the hub).
       - name: Build MY FOOD Printing (production channel)
         working-directory: apps/desktop
-        run: node build.mjs --app printing --channel production ${{ env.ENV_ARG }}
+        run: node build.mjs --app printing --channel production --config "$(cat release-config)" ${{ env.ENV_ARG }}
 
       - name: Check MY FOOD Printing is production (and not staging)
         shell: bash
         working-directory: apps/desktop
         run: |
           grep -q '"channel":"production"' app-printing/build-info.json
-          grep -q 'lgoirbfyspuflqekrcgp.supabase.co' app-printing/main.cjs
+          grep -qE 'lgoirbfyspuflqekrcgp\.supabase\.co|https://www\.chefelisha\.cc' app-printing/main.cjs
           if grep -rq 'impairlsvhkumjzhjhti\|restaurant-management-staging' app-printing; then
             echo "::error::Staging values found in the production printing build"; exit 1
           fi
