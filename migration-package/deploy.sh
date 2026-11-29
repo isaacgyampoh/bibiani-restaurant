@@ -279,7 +279,8 @@ if [ -n "$RESTORE" ]; then
     cp -a /srv/myfood/incoming/photos/. "$PH/"; echo "  photos from the uploaded photo backup"
   else
     PGPW="$(get "$ROOT_DIR/.env" POSTGRES_PASSWORD)"
-    docker run --rm --network host -v "$REPO:/src:ro" -v "$PH:/photos" -w /src node:24-slim \
+    docker run --rm --network host --add-host "${WEB_HOSTS[0]}:127.0.0.1" -e PHOTOS_SOURCE="${MYFOOD_PHOTOS_SOURCE:-}" \
+      -v "$REPO:/src:ro" -v "$PH:/photos" -w /src node:24-slim \
       node migration-package/scripts/backup-photos.mjs "postgres://postgres:$PGPW@127.0.0.1:5432/$APP_DB" /photos \
       || die "could not copy the photos from production's bucket (upload a photo backup to /srv/myfood/incoming/photos)"
   fi
@@ -382,7 +383,9 @@ echo "  $ready"
 echo "$ready" | grep -q '"status":"ready"' || die "MY FOOD is not ready"
 # Rehearsals with production data: every login with a live session refreshes through this server's
 # Auth and MY FOOD must name the right staff member / device and branches. Never on the final cutover.
-if [ -n "$RESTORE" ] && [ "$STAGING" = 1 ]; then
+# (The staging runner proves the same with its own before/after session test and sets
+# MYFOOD_SKIP_IDENTITY_CHECK=1, since refreshing here would rotate the token that test reuses.)
+if [ -n "$RESTORE" ] && [ "$STAGING" = 1 ] && [ "${MYFOOD_SKIP_IDENTITY_CHECK:-}" != 1 ]; then
   PGPW="$(get "$ROOT_DIR/.env" POSTGRES_PASSWORD)"
   docker run --rm --network host --add-host "${WEB_HOSTS[0]}:127.0.0.1" -v "$REPO:/src:ro" -w /src \
     -e DB="postgres://postgres:$PGPW@127.0.0.1:5432/$APP_DB" -e WEB="$SCHEME://${WEB_HOSTS[0]}" -e ANON="$(get "$APP_ENV" ANON_KEY)" \

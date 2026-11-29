@@ -17,7 +17,10 @@ import postgres from 'postgres';
 
 const [url, out] = process.argv.slice(2);
 if (!url || !out) throw new Error('usage: backup-photos.mjs <postgres-url> <out-dir>');
-const BASE = 'https://lgoirbfyspuflqekrcgp.supabase.co/storage/v1/object/public/product-images';
+// Production's public bucket, unless PHOTOS_SOURCE names another (the staging runner: its own copy).
+const BASE =
+  process.env.PHOTOS_SOURCE ||
+  'https://lgoirbfyspuflqekrcgp.supabase.co/storage/v1/object/public/product-images';
 const sql = postgres(url, { max: 1 });
 const objects = await sql`select name, (metadata->>'size')::bigint as size, metadata->>'mimetype' as type
                           from storage.objects where bucket_id = 'product-images' order by name`;

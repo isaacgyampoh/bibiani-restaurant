@@ -210,6 +210,8 @@ jobs:
           bash migration-package/scripts/restore-and-reconcile.sh "$D"
           printf '%s' "$STAGING_PIN_PEPPER" > /tmp/pepper && chmod 600 /tmp/pepper
           sudo cp "$D" "$D.sha256" "$D.fingerprint.json" /root/
+          # Photos are copied from this runner's own Storage (never production's bucket).
+          MYFOOD_PHOTOS_SOURCE="http://$WEB/storage/v1/object/public/product-images" MYFOOD_SKIP_IDENTITY_CHECK=1 \
           sudo -E migration-package/deploy.sh --supabase-host "$SUPA" --web-host "$WEB" \
             --staging --plain-http --realtime \
             --restore "/root/$(basename "$D")" --pin-pepper-file /tmp/pepper 2>&1 | tee /tmp/deploy-2.log
