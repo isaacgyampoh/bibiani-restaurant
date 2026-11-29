@@ -88,11 +88,14 @@ export class JwksTokenVerifier implements AccessTokenVerifier {
 export class TransitionTokenVerifier implements AccessTokenVerifier {
   private readonly hosted: JwksTokenVerifier;
   private readonly hostedIssuer: string;
+  private readonly seen = new Map<string, number>();
 
   constructor(
     private readonly primary: AccessTokenVerifier,
     hostedSupabaseUrl: string,
     hostedKeys: JSONWebKeySet,
+    /** Told (at most every 10 minutes per login) when a hosted-project session is accepted. */
+    private readonly onHosted?: (authUserId: string) => void,
   ) {
     const base = hostedSupabaseUrl.replace(/\/+$/, '');
     this.hostedIssuer = `${base}/auth/v1`;
@@ -106,6 +109,14 @@ export class TransitionTokenVerifier implements AccessTokenVerifier {
     } catch {
       return Promise.reject(new InvalidTokenError('malformed'));
     }
-    return iss === this.hostedIssuer ? this.hosted.verify(token) : this.primary.verify(token);
+    if (iss !== this.hostedIssuer) return this.primary.verify(token);
+    return this.hosted.verify(token).then((v) => {
+      const now = Date.now();
+      if (this.onHosted && (this.seen.get(v.authUserId) ?? 0) < now - 600_000) {
+        this.seen.set(v.authUserId, now);
+        this.onHosted(v.authUserId);
+      }
+      return v;
+    });
   }
 }

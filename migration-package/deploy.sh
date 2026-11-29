@@ -150,7 +150,9 @@ done
 say "2. Secrets (generated once, mode 600, never printed)"
 ENVF="$ROOT_DIR/apps/$NAME/myfood.env"
 [ -n "$(get "$ENVF" RP_API_PASSWORD 2>/dev/null)" ] || put "$ENVF" RP_API_PASSWORD "$(openssl rand -hex 24)"
-[ -n "$(get "$ENVF" MONITOR_TOKEN 2>/dev/null)" ] || put "$ENVF" MONITOR_TOKEN "$(openssl rand -hex 24)"
+# The monitor token the GitHub monitor uses (set once with `myfoodctl set-secret MONITOR_TOKEN`).
+if [ -s /var/lib/myfood/secrets/MONITOR_TOKEN ]; then put "$ENVF" MONITOR_TOKEN "$(cat /var/lib/myfood/secrets/MONITOR_TOKEN)"
+elif [ -z "$(get "$ENVF" MONITOR_TOKEN 2>/dev/null)" ]; then put "$ENVF" MONITOR_TOKEN "$(openssl rand -hex 24)"; fi
 if [ -n "$PEPPER_FILE" ]; then
   put "$ENVF" PIN_PEPPER "$(tr -d '\r\n' < "$PEPPER_FILE")"
 elif [ -z "$(get "$ENVF" PIN_PEPPER 2>/dev/null)" ]; then
@@ -290,6 +292,46 @@ if [ -n "$RESTORE" ]; then
     -e STORAGE_URL="http://$APP_DNS-storage:5000" -e SERVICE_KEY="$(get "$APP_ENV" SERVICE_ROLE_KEY)" node:24-slim \
     node migration-package/scripts/upload-photos.mjs /photos || die "photos not verified in the server's Storage"
   rm -rf "$PH"
+fi
+
+# ── 6d. MY FOOD monitor (every 5 minutes, on the server: works with every Mac switched off) ──
+# Checks production readiness through the restaurant's own address, MY FOOD's containers, the photo
+# store, backup freshness and disk. A CHANGE of state (problem / recovered) is pushed to the ntfy topic
+# in /var/lib/myfood/secrets/NTFY_TOPIC (no data in the message, only what failed).
+if [ -d /srv/myfood ]; then
+  cat > /usr/local/sbin/myfood-monitor <<'MONITOR'
+#!/usr/bin/env bash
+set -uo pipefail
+D=/srv/myfood/monitor; mkdir -p "$D"; chgrp myfood-deploy "$D"; chmod 750 "$D"
+host="$(sed -n 's/^APP_DOMAIN=//p' /srv/central/apps/myfood/.env | tail -1)"
+age_min () { local f="$1"; [ -f "$f" ] || { echo 99999; return; }; echo $(( ($(date +%s) - $(stat -c %Y "$f")) / 60 )); }
+p=()
+r="$(curl -s --max-time 20 --resolve "$host:443:127.0.0.1" "https://$host/health/ready" || true)"
+echo "$r" | grep -q '"status":"ready"' || p+=("not ready")
+for c in myfood-api myfood-auth myfood-storage myfood.realtime; do
+  [ "$(docker inspect -f '{{.State.Health.Status}}' "$c" 2>/dev/null)" = healthy ] || p+=("$c unhealthy")
+done
+[ "$(docker inspect -f '{{.State.Running}}' myfood-objects 2>/dev/null)" = true ] || p+=("photo store down")
+rs="$(docker inspect -f '{{.RestartCount}}' myfood-objects 2>/dev/null || echo 0)"; last="$(cat "$D/objects-restarts" 2>/dev/null || echo "$rs")"
+[ "$rs" -gt "$last" ] && p+=("photo store restarted"); echo "$rs" > "$D/objects-restarts"
+[ "$(age_min "$(ls -1t /srv/myfood/backups/snapshots/*.dump 2>/dev/null | head -1)")" -le 15 ] || p+=("5-minute snapshot stale")
+grep -q ' offsite OK ' /srv/myfood/backups/offsite-status 2>/dev/null && [ "$(age_min /srv/myfood/backups/offsite-status)" -le 240 ] || p+=("off-site backup stale or failed")
+used="$(df --output=pcent / | tail -1 | tr -dc 0-9)"; [ "$used" -lt 85 ] || p+=("disk ${used}% full")
+now="$(date -u +%FT%TZ)"
+if [ ${#p[@]} -eq 0 ]; then state=OK; msg="MY FOOD OK"; else state=PROBLEM; msg="MY FOOD: $(IFS='; '; echo "${p[*]}")"; fi
+echo "$now $msg" > "$D/status"; echo "$now $msg" >> "$D/log"; tail -n 2000 "$D/log" > "$D/log.tmp" && mv "$D/log.tmp" "$D/log"
+chgrp myfood-deploy "$D/status" "$D/log"; chmod 640 "$D/status" "$D/log"
+prev="$(cat "$D/state" 2>/dev/null || echo OK)"; echo "$state" > "$D/state"
+T="$(cat /var/lib/myfood/secrets/NTFY_TOPIC 2>/dev/null || true)"
+if [ -n "$T" ] && [ "$state" != "$prev" ]; then
+  curl -s --max-time 15 -H "Title: $([ $state = OK ] && echo 'MY FOOD recovered' || echo 'MY FOOD problem')" \
+    -H "Priority: $([ $state = OK ] && echo default || echo high)" -d "$msg" "https://ntfy.sh/$T" >/dev/null || true
+fi
+MONITOR
+  chmod 0755 /usr/local/sbin/myfood-monitor
+  printf '# MY FOOD monitor (migration-package/deploy.sh)\n*/5 * * * * root /usr/local/sbin/myfood-monitor >/dev/null 2>&1\n' > /etc/cron.d/myfood-monitor
+  chmod 0644 /etc/cron.d/myfood-monitor
+  echo "  MY FOOD monitor every 5 minutes (alerts on change to ntfy when NTFY_TOPIC is set)"
 fi
 
 # ── 6c. myfoodctl from this commit ───────────────────────────────────────
