@@ -328,6 +328,12 @@ NIGHTLY
   echo "  nightly MY FOOD backup at 02:45 UTC (database + photos, 14 days, /srv/myfood/backups)"
 fi
 
+# Keep only this release's MY FOOD images (each deploy builds new ones; the shared disk is not ours).
+cur_rel="$RELEASE"
+for img in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^myfood-(api|web):' | grep -v ":$cur_rel$"); do
+  docker rmi "$img" >/dev/null 2>&1 || true
+done
+
 # ── 7. routing and health ──────────────────────────────────────────────────
 say "7. Routing ${WEB_HOSTS[*]} and health"
 # Replaces the platform's generated site for this host (same file), adding MY FOOD's own routes.
