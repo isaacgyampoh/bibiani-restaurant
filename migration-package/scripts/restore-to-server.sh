@@ -53,12 +53,41 @@ echo "  $(echo "$tables" | wc -l) tables to load"
 # turned into SQL by the postgres:18 client and applied with triggers suspended (replica role), the
 # equivalent of pg_restore --disable-triggers.
 sa () { docker exec -i central-postgres psql -v ON_ERROR_STOP=1 -q -U supabase_admin -d "$DB" "$@"; }
-list="$(echo "$tables" | sed -E 's/^([a-z_]+)\.([a-z0-9_]+)$/"\1"."\2"/' | paste -sd, -)"
+
+# Nothing may write while the data is loaded and checked: MY FOOD's API (if a previous deploy left it
+# running) is stopped, and the one scheduled job that updates rows (offline devices) is paused.
+# deploy.sh starts the API again in its next step; the job is resumed below.
+docker stop myfood-api >/dev/null 2>&1 && echo "  MY FOOD API stopped for the restore" || true
+cron_active () { docker exec -i central-postgres psql -q -U supabase_admin -d postgres -tAc \
+  "select cron.alter_job(jobid, active := $1) from cron.job where jobname = 'myfood-sweep-offline-devices'" >/dev/null; }
+cron_active false; trap 'cron_active true; rm -rf "$WORK"' EXIT
+
+# Hosted Supabase runs newer Auth/Storage schemas than the server's services. Each table is loaded with
+# the columns BOTH have; a backup column the server lacks is dropped only when it is empty in every
+# row (copy-columns.py refuses otherwise), and the load is checked row by row afterwards.
+sa -tA > "$WORK/target-columns.json" <<'SQL'
+select json_object_agg(t, cols) from (
+  select table_schema || '.' || table_name t, json_agg(column_name::text order by ordinal_position) cols
+  from information_schema.columns
+  where table_schema in ('public', 'app', 'auth', 'storage') and is_generated = 'NEVER'
+  group by 1) x;
+SQL
+pg18 pg_restore --data-only --no-owner -L /work/restore.list -f - "/dump/$F" \
+  | python3 "$HERE/copy-columns.py" "$WORK/target-columns.json" "$WORK/columns-report.txt" "$WORK/digest.json" > "$WORK/data.sql" \
+  || { cat "$WORK/columns-report.txt"; echo "RESTORE REFUSED: the backup holds data the server's schema cannot store" >&2; exit 1; }
+grep -v ': 0 of' "$WORK/columns-report.txt" | sed 's/^/  /' || true
+echo "  $(grep -c ' holds a value' "$WORK/columns-report.txt" || true) backup column(s) not on the server, all empty in every row: dropped"
+
+# Empty the tables that will be loaded (migrations seed reference rows that production also has), then
+# load as supabase_admin (auth/storage tables belong to their services) with triggers suspended.
+list="$(python3 -c 'import json,sys; print(",".join(chr(34)+t.replace(".", chr(34)+"."+chr(34))+chr(34) for t in json.load(open(sys.argv[1]))))' "$WORK/digest.json")"
 sa -c "truncate $list cascade"
-{ echo "set session_replication_role = replica;"
-  pg18 pg_restore --data-only --no-owner -L /work/restore.list -f - "/dump/$F"
-  echo "set session_replication_role = origin;"; } | sa > "$WORK/restore.log" 2>&1 \
+{ echo "set session_replication_role = replica;"; cat "$WORK/data.sql"; echo "set session_replication_role = origin;"; } \
+  | sa > "$WORK/restore.log" 2>&1 \
   || { grep -E 'ERROR' "$WORK/restore.log" | sort | uniq -c | head -20; echo "RESTORE FAILED" >&2; exit 1; }
+python3 "$HERE/copy-verify.py" "$WORK/digest.json" docker exec -i central-postgres psql -U supabase_admin -d "$DB" \
+  || { echo "RESTORE NOT VERIFIED" >&2; exit 1; }
+cp "$WORK/columns-report.txt" "$WORK/digest.json" "$DIR/" 2>/dev/null || true
 sa -c "grant select on all tables in schema auth, storage to postgres"
 # The self-hosted Auth cannot read a NULL in these text columns ("converting NULL to string is
 # unsupported" -> HTTP 500 on sign-in); hosted Supabase writes ''. Production had none on 2026-11-29;

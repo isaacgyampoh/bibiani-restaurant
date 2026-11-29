@@ -187,8 +187,13 @@ function compare(a, b) {
   for (const k of keys) {
     const x = a.tables[k];
     const y = b.tables[k];
+    // Server restore: an EMPTY backup table the server's (older) Auth/Storage does not have is fine.
+    if (restored && x && !y && x.rows === '0') continue;
     if (!x || !y) diffs.push(`${k}: present in only one copy`);
     else if (x.rows !== y.rows) diffs.push(`${k}: rows ${x.rows} vs ${y.rows}`);
+    // auth.* / storage.*: the services' schemas differ between hosted Supabase and the server, so a
+    // whole-row hash cannot match; their content is proven column by column by copy-verify.py.
+    else if (restored && /^(auth|storage)\./.test(k)) continue;
     else if (x.md5 !== y.md5) diffs.push(`${k}: same row count, different content`);
   }
   for (const section of ['totals', 'invariants'])
