@@ -98,9 +98,15 @@ case "${1:-}" in
     rm -rf "$W"; chgrp -R myfood-deploy "$out"; chmod -R g+r "$out"
     grep -E '^\s+[0-9]+ (passed|failed|flaky|skipped|did not run)' "$out/e2e.log" || tail -20 "$out/e2e.log"
     echo "results: $out"; exit $rc ;;
+  offsite)      # read-only: is MY FOOD in the platform's nightly (encrypted, off-site) backup?
+    echo "== registered with the platform"; docker exec central-postgres psql -U supabase_admin -d postgres -Atc \
+      "select name || ' -> ' || database_name from central.applications order by 1" 2>&1
+    echo "== local platform dumps (names, sizes)"; ls -la /srv/central/backups 2>/dev/null | grep -iE 'myfood|globals' | tail -6
+    echo "== off-site staging folder"; ls -la /srv/central/backups/offsite 2>/dev/null | tail -8
+    echo "== last nightly run (log lines)"; tail -n 400 /srv/central/logs/backup.log 2>/dev/null | grep -iE 'myfood|offsite|upload|encrypt|FAIL|error|done|complete' | tail -15 ;;
   status-backups)
     cat "$HOME_D/backups/status" 2>/dev/null || echo "no nightly backup yet"; ls -la "$HOME_D/backups" | tail -6 ;;
   stop|start)   # MY FOOD's own containers only
     for c in $(ours); do docker "$1" "$c" >/dev/null; echo "$1 $c"; done ;;
-  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|status-backups|stop|start}"; exit 2 ;;
+  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|offsite|status-backups|stop|start}"; exit 2 ;;
 esac
