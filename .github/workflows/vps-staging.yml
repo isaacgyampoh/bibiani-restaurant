@@ -66,6 +66,12 @@ jobs:
       - name: 1. Platform bootstrap (Docker + shared stack, from scratch)
         run: |
           chmod +x platform/deploy/*.sh platform/deploy/scripts/*.sh
+          # Known platform defect at the pinned commit (fresh bootstraps only; servers already running
+          # are unaffected): the pre-start Caddy check reads the image name from a COMMENT line
+          # ("Rollback: image: caddy:...") and fails with "invalid reference format". On this
+          # disposable runner only, comment lines are skipped; the stack's own build is unchanged.
+          sed -i "s|awk '/image: caddy:/|awk '!/^[[:space:]]*#/ \&\& /image: caddy:/|" platform/deploy/bootstrap.sh
+          grep -n "CADDY_IMG=" platform/deploy/bootstrap.sh
           sudo platform/deploy/bootstrap.sh --acme-email staging@example.invalid --yes --no-firewall
           echo "127.0.0.1 $SUPA $WEB" | sudo tee -a /etc/hosts
 
