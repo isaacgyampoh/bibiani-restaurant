@@ -300,6 +300,106 @@ if [ -x /usr/local/sbin/myfoodctl ] && ! cmp -s "$REPO/migration-package/access/
   echo "  myfoodctl updated from this commit"
 fi
 
+# ── 6b. MY FOOD's backups ───────────────────────────────────────────────
+# One script, one lock (/run/myfood-backup.lock), four schedules. Nothing changes the shared PostgreSQL.
+#   snapshot  every 5 min  database (-Fc), 2 h kept          -> at most 5 minutes lost while the server lives
+#   hourly    every hour   database (-Fc), 48 kept
+#   offsite   every 3 h    database (plain SQL, gzip) age-encrypted to the platform's backup key (the
+#                          owner holds its private half) and uploaded with the platform's own uploader
+#                          -> at most 3 hours lost if the whole server is lost
+#   nightly   02:05 UTC    database + photos locally (14 days), and an age-encrypted bundle of the photos,
+#                          MY FOOD's recovery configuration and restore instructions into the platform's
+#                          off-site folder, which its 02:15 job uploads
+# The off-site uploader takes only <name>-YYYYMMDD-HHMMSS.sql.gz.age: the files bundle is named
+# myfood_files-<stamp>.sql.gz.age although it is a .tar.gz (RESTORE.txt inside says so).
+if [ -d /srv/myfood/backups ]; then
+  rm -f /usr/local/sbin/myfood-nightly /usr/local/sbin/myfood-hourly
+  cat > /usr/local/sbin/myfood-backup <<'BACKUP'
+#!/usr/bin/env bash
+# MY FOOD backups (installed by migration-package/deploy.sh):  myfood-backup snapshot|hourly|offsite|nightly
+set -uo pipefail; umask 027
+MODE="${1:-}"; B=/srv/myfood/backups; OFF=/srv/central/backups/offsite; CONF=/srv/central/backup-offsite.env
+S="$(date -u +%Y%m%dT%H%M%SZ)"; P="$(date -u +%Y%m%d-%H%M%S)"
+exec 8>/run/myfood-backup.lock; flock -w 300 8 || { echo "$S $MODE: another MY FOOD backup is running; skipped"; exit 0; }
+status () { echo "$S $1" > "$2/status"; chgrp myfood-deploy "$2/status"; chmod 640 "$2/status"; }
+dump () {  # dump <dir> <keep> : verified custom-format dump
+  local d="$1" keep="$2" f; mkdir -p "$d"; chgrp myfood-deploy "$d"; chmod 750 "$d"; f="$d/myfood-$S.dump"
+  docker exec central-postgres pg_dump -U supabase_admin -d myfood -Fc > "$f" && [ -s "$f" ] \
+    && docker run --rm -i postgres:17-alpine pg_restore -l < "$f" > /dev/null 2>&1 \
+    && sha256sum "$f" | awk '{print $1}' > "$f.sha256" || { rm -f "$f"; status "FAILED" "$d"; return 1; }
+  chgrp myfood-deploy "$f" "$f.sha256"; chmod 640 "$f" "$f.sha256"
+  ls -1t "$d"/myfood-*.dump | tail -n +$((keep + 1)) | while read -r o; do rm -f "$o" "$o.sha256"; done
+  status "OK $(du -h "$f" | cut -f1)" "$d"
+}
+recipient () { [ -f "$CONF" ] && sed -n 's/^AGE_RECIPIENT=//p' "$CONF" | tr -d '"' | tail -1; }
+case "$MODE" in
+  snapshot) dump "$B/snapshots" 24 ;;
+  hourly)   dump "$B/hourly" 48 ;;
+  offsite)
+    R="$(recipient)"; [ -n "$R" ] && command -v age >/dev/null || { status "FAILED no platform backup key" "$B"; exit 1; }
+    mkdir -p "$OFF"; f="$OFF/myfood-$P.sql.gz"
+    docker exec central-postgres pg_dump -U supabase_admin -d myfood | gzip -9 > "$f.tmp" && [ -s "$f.tmp" ] \
+      && age -r "$R" -o "$f.age.tmp" "$f.tmp" && mv "$f.age.tmp" "$f.age" && rm -f "$f.tmp" || { rm -f "$f.tmp" "$f.age.tmp"; echo "$S offsite FAILED"; exit 1; }
+    chmod 600 "$f.age"
+    # Upload with the platform's uploader, under the platform's lock (never alongside its nightly).
+    ( exec 9>/run/central-backup.lock; flock -w 600 9 && cd /srv/central && set -a && . "$CONF" && set +a \
+        && python3 /srv/central/scripts/backup-offsite.py --dir "$OFF" --encrypted-only --keep-days "${OFFSITE_KEEP_DAYS:-90}" ) \
+      > "$B/offsite-last.log" 2>&1 && echo "$S offsite OK $(basename "$f.age")" > "$B/offsite-status" || echo "$S offsite UPLOAD FAILED" > "$B/offsite-status"
+    chgrp myfood-deploy "$B/offsite-status" "$B/offsite-last.log"; chmod 640 "$B/offsite-status" "$B/offsite-last.log"
+    find "$OFF" -maxdepth 1 -name 'myfood-*.sql.gz.age' -mtime +2 -delete ;;
+  nightly)
+    ok=1; dump "$B" 14 || ok=0
+    if docker volume inspect myfood_objects >/dev/null 2>&1; then
+      docker run --rm -v myfood_objects:/data:ro alpine:3.20 tar -czf - -C /data . > "$B/objects-$S.tgz" && [ -s "$B/objects-$S.tgz" ] || ok=0
+      sha256sum "$B/objects-$S.tgz" | awk '{print $1}' > "$B/objects-$S.tgz.sha256"; chgrp myfood-deploy "$B"/objects-"$S".*; chmod 640 "$B"/objects-"$S".*
+    fi
+    find "$B" -maxdepth 1 -type f -name 'objects-*.tgz*' -mtime +14 -delete
+    R="$(recipient)"
+    if [ -n "$R" ] && command -v age >/dev/null; then
+      T="$(mktemp -d)"; mkdir -p "$T/myfood-files/config"
+      cp "$B/objects-$S.tgz" "$T/myfood-files/photos-objects.tgz" 2>/dev/null || ok=0
+      cp /srv/central/apps/myfood/.env "$T/myfood-files/config/app.env"; cp /srv/central/apps/myfood/myfood.env "$T/myfood-files/config/myfood.env"
+      cp /var/lib/myfood/secrets/* "$T/myfood-files/config/" 2>/dev/null || true
+      cat > "$T/myfood-files/RESTORE.txt" <<'TXT'
+MY FOOD files bundle (age-encrypted to the platform backup key; despite its .sql.gz.age name this is a
+.tar.gz). Decrypt: age -d -i <your age identity> myfood_files-*.sql.gz.age | tar -xz
+  photos-objects.tgz   MY FOOD's object store (the menu photos), the volume myfood_objects as a tar
+  config/              app.env (Auth/Storage keys, JWT secret), myfood.env (PIN_PEPPER, API login),
+                       PIN_PEPPER and R2/BACKUP keys if set. Staff PINs only work with this PIN_PEPPER.
+The database is in myfood-<stamp>.sql.gz.age (plain SQL): age -d ... | gunzip | psql into a database
+built with github.com/isaacgyampoh/bibiani-restaurant migration-package/deploy.sh. CUTOVER.md has the rest.
+TXT
+      f="$OFF/myfood_files-$P.sql.gz"
+      tar -C "$T" -czf "$f.tmp" myfood-files && age -r "$R" -o "$f.age.tmp" "$f.tmp" && mv "$f.age.tmp" "$f.age" && chmod 600 "$f.age" || ok=0
+      rm -rf "$T" "$f.tmp"
+      find "$OFF" -maxdepth 1 -name 'myfood_files-*.sql.gz.age' -mtime +2 -delete
+    fi
+    status "$([ $ok = 1 ] && echo OK || echo FAILED) $(du -sh "$B" | cut -f1)" "$B"; [ $ok = 1 ] ;;
+  *) echo "usage: myfood-backup snapshot|hourly|offsite|nightly"; exit 2 ;;
+esac
+BACKUP
+  chmod 0755 /usr/local/sbin/myfood-backup
+  cat > /etc/cron.d/myfood-backup <<'CRON'
+# MY FOOD backups (migration-package/deploy.sh)
+*/5 * * * * root /usr/local/sbin/myfood-backup snapshot >> /var/log/myfood-backup.log 2>&1
+7 * * * * root /usr/local/sbin/myfood-backup hourly >> /var/log/myfood-backup.log 2>&1
+35 */3 * * * root /usr/local/sbin/myfood-backup offsite >> /var/log/myfood-backup.log 2>&1
+5 2 * * * root /usr/local/sbin/myfood-backup nightly >> /var/log/myfood-backup.log 2>&1
+CRON
+  chmod 0644 /etc/cron.d/myfood-backup
+  echo "  MY FOOD backups: every 5 min / hourly / off-site every 3 h / nightly 02:05 UTC (photos + config off-site)"
+fi
+
+# ── 6c. myfoodctl from this commit ───────────────────────────────────────
+# The wrapper myfood-deploy may run as root is part of the reviewed code: installed from the deployed
+# commit, root-owned, only when it changed.
+if [ -x /usr/local/sbin/myfoodctl ] && ! cmp -s "$REPO/migration-package/access/myfoodctl" /usr/local/sbin/myfoodctl; then
+  bash -n "$REPO/migration-package/access/myfoodctl" || die "myfoodctl in this commit does not parse"
+  install -m 0755 -o root -g root "$REPO/migration-package/access/myfoodctl" /usr/local/sbin/myfoodctl.new
+  mv -f /usr/local/sbin/myfoodctl.new /usr/local/sbin/myfoodctl
+  echo "  myfoodctl updated from this commit"
+fi
+
 # ── 6b. MY FOOD's own nightly backup ─────────────────────────────────────
 # Besides the platform's nightly (every registered database, encrypted off-site): MY FOOD's database
 # AND its photos, every night at 02:45 UTC, checksummed, 14 days kept in /srv/myfood/backups (readable

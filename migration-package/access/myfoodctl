@@ -112,9 +112,24 @@ case "${1:-}" in
     docker rmi mcr.microsoft.com/playwright:v1.63.0-noble >/dev/null 2>&1 && echo "removed the test-runner image" || true
     docker builder prune -f --filter until=${2:-2h} | tail -1
     docker system df ;;
+  backup-now)   # run a scheduled backup job now (same script and lock as the schedule)
+    case "${2:-}" in snapshot|hourly|offsite|nightly) exec /usr/local/sbin/myfood-backup "$2" ;; *) die "backup-now snapshot|hourly|offsite|nightly";; esac ;;
+  offsite-verify) # download MY FOOD's newest off-site copies back and compare them byte for byte
+    T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT; rc=0
+    for app in myfood myfood_files; do
+      got="$( (cd /srv/central && set -a && . /srv/central/backup-offsite.env && set +a && python3 scripts/backup-offsite.py --fetch "latest:$app" --out "$T") 2>&1 | tail -1)"
+      if [ -f "$got" ]; then
+        loc="/srv/central/backups/offsite/$(basename "$got")"
+        if [ -f "$loc" ] && cmp -s "$got" "$loc"; then echo "OK   $app: $(basename "$got") ($(du -h "$got" | cut -f1)) retrieved, identical to what was uploaded"
+        else echo "DIFF $app: $(basename "$got") retrieved but differs from (or no) local copy"; rc=1; fi
+        head -c 64 "$got" | grep -q 'age-encryption.org' && echo "     encrypted: yes (age)" || { echo "     NOT age-encrypted"; rc=1; }
+      else echo "FAIL $app: $got"; rc=1; fi
+    done; exit $rc ;;
   status-backups)
-    cat "$HOME_D/backups/status" 2>/dev/null || echo "no nightly backup yet"; ls -la "$HOME_D/backups" | tail -6 ;;
+    for d in "$HOME_D/backups" "$HOME_D/backups/hourly" "$HOME_D/backups/snapshots"; do printf '%-36s %s\n' "$d" "$(cat "$d/status" 2>/dev/null || echo none)"; done
+    printf '%-36s %s\n' "off-site" "$(cat "$HOME_D/backups/offsite-status" 2>/dev/null || echo none)"
+    ls -1 /srv/central/backups/offsite | grep -E '^myfood' | tail -4 ;;
   stop|start)   # MY FOOD's own containers only
     for c in $(ours); do docker "$1" "$c" >/dev/null; echo "$1 $c"; done ;;
-  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|offsite|cleanup|status-backups|stop|start}"; exit 2 ;;
+  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|offsite|offsite-verify|backup-now|cleanup|status-backups|stop|start}"; exit 2 ;;
 esac
