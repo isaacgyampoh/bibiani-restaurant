@@ -334,6 +334,31 @@ MONITOR
   echo "  MY FOOD monitor every 5 minutes (alerts on change to ntfy when NTFY_TOPIC is set)"
 fi
 
+# ── 6e. session sync from the hosted project, during the switch-over only ───────────────────────────
+# Screens and desktop apps not yet reloaded/updated keep refreshing their session with hosted Supabase;
+# every 5 minutes those sessions are brought here (read-only there, add/update only here), so a device
+# that reloads or updates later is still signed in. Runs only while /var/lib/myfood/secrets/
+# SUPABASE_SYNC_DSN exists and stops by itself after 2026-12-03 (hosted Supabase ends 2026-12-01).
+if [ -d /srv/myfood ]; then
+  cat > /usr/local/sbin/myfood-auth-sync <<'SYNC'
+#!/usr/bin/env bash
+set -uo pipefail; umask 077
+F=/var/lib/myfood/secrets/SUPABASE_SYNC_DSN; [ -s "$F" ] || exit 0
+[ "$(date -u +%Y%m%d)" -le 20261203 ] || { rm -f "$F"; echo "$(date -Is) transition over: sync stopped, connection string deleted"; exit 0; }
+exec 7>/run/myfood-auth-sync.lock; flock -n 7 || exit 0
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+q () { docker run --rm -i -e PGOPTIONS='-c default_transaction_read_only=on' postgres:17-alpine psql "$(cat "$F")" -XAtq -v ON_ERROR_STOP=1 -c "copy ($1) to stdout with (format csv)" > "$T/$2"; }
+q "select id, user_id, created_at, updated_at, factor_id, aal, not_after, refreshed_at, user_agent, ip, tag, oauth_client_id, refresh_token_hmac_key, refresh_token_counter, scopes from auth.sessions" sessions.csv \
+ && q "select instance_id, token, user_id, revoked, created_at, updated_at, parent, session_id from auth.refresh_tokens" refresh_tokens.csv \
+ && q "select session_id, created_at, updated_at, authentication_method, id from auth.mfa_amr_claims" mfa_amr_claims.csv \
+ || { echo "$(date -Is) export from hosted Supabase failed (gone?)"; exit 1; }
+SRC=/var/lib/myfood/src; echo "$(date -Is) $("$SRC/migration-package/scripts/auth-sync-apply.sh" "$T" | paste -sd ';' -)"
+SYNC
+  chmod 0700 /usr/local/sbin/myfood-auth-sync
+  printf '# MY FOOD session sync during the switch-over (migration-package/deploy.sh)\n*/5 * * * * root /usr/local/sbin/myfood-auth-sync >> /var/log/myfood-auth-sync.log 2>&1\n' > /etc/cron.d/myfood-auth-sync
+  chmod 0644 /etc/cron.d/myfood-auth-sync
+fi
+
 # ── 6c. myfoodctl from this commit ───────────────────────────────────────
 # The wrapper myfood-deploy may run as root is part of the reviewed code: installed from the deployed
 # commit, root-owned, only when it changed.
