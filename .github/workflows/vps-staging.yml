@@ -112,6 +112,8 @@ jobs:
             echo "SUPABASE_ANON_KEY=$(get $A ANON_KEY)"
             echo "SUPABASE_SECRET_KEY=$(get $A SERVICE_ROLE_KEY)"
             echo "PLATFORM_DATABASE_URL=postgresql://postgres:$(get /srv/central/.env POSTGRES_PASSWORD)@127.0.0.1:5432/myfood"
+            # The tests' own read-only cross-checks (e.g. the reprint audit row in milestone.spec.ts).
+            echo "TEST_DATABASE_URL=postgresql://postgres:$(get /srv/central/.env POSTGRES_PASSWORD)@127.0.0.1:5432/myfood"
             echo "STAGING_JWT_SECRET=$(get $A JWT_SECRET)"
             echo "STAGING_PIN_PEPPER=$(get $M PIN_PEPPER)"
           } > .env.vps
