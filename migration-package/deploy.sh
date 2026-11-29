@@ -112,11 +112,13 @@ elif grep -qE '^R2_BUCKET=(SET-ME|myfood-images-local)?$' "$APP_ENV" || ! grep -
   docker volume inspect myfood_objects >/dev/null 2>&1 || docker volume create --label central.app=myfood myfood_objects >/dev/null
   if ! docker inspect myfood-objects >/dev/null 2>&1; then
     docker run -d --name myfood-objects --restart unless-stopped --network "app_${DNS_NAME}_edge" \
-      --memory 256m --log-opt max-size=10m --log-opt max-file=3 \
+      --memory 512m --log-opt max-size=10m --log-opt max-file=3 \
       -v myfood_objects:/data -v "$S3CONF:/etc/seaweedfs/s3.json:ro" \
       chrislusf/seaweedfs:4.52 server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data -ip.bind=0.0.0.0 \
       -master.volumeSizeLimitMB=256 >/dev/null
   fi
+  # 256 MB was too little for a full photo upload (it restarted mid-cutover, 2026-11-29).
+  docker update --memory 512m --memory-swap 512m myfood-objects >/dev/null 2>&1 || true
   for _ in $(seq 1 40); do
     c="$(docker run --rm --network "app_${DNS_NAME}_edge" curlimages/curl:8.11.1 -s -o /dev/null -w '%{http_code}' http://myfood-objects:8333/ 2>/dev/null || true)"
     case "$c" in 200|403|404) break ;; esac; sleep 3

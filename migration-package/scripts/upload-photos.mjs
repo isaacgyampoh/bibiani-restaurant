@@ -25,17 +25,23 @@ let verified = 0;
 const failures = [];
 for (const m of manifest) {
   const bytes = readFileSync(join(dir, BUCKET, m.name));
-  const put = await fetch(`${STORAGE_URL}/object/${BUCKET}/${enc(m.name)}`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${SERVICE_KEY}`,
-      apikey: SERVICE_KEY,
-      'content-type': m.type ?? 'application/octet-stream',
-      'x-upsert': 'true',
-      'cache-control': 'max-age=31536000',
-    },
-    body: bytes,
-  });
+  // Transient storage errors (5xx, refused connection) are retried: up to 5 attempts.
+  let put;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    put = await fetch(`${STORAGE_URL}/object/${BUCKET}/${enc(m.name)}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${SERVICE_KEY}`,
+        apikey: SERVICE_KEY,
+        'content-type': m.type ?? 'application/octet-stream',
+        'x-upsert': 'true',
+        'cache-control': 'max-age=31536000',
+      },
+      body: bytes,
+    }).catch((e) => ({ ok: false, status: 0, text: async () => String(e) }));
+    if (put.ok || (put.status >= 400 && put.status < 500)) break;
+    await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+  }
   if (!put.ok) {
     failures.push(`${m.name}: upload HTTP ${put.status} ${(await put.text()).slice(0, 120)}`);
     continue;
