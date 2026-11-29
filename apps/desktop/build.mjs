@@ -71,7 +71,9 @@ const supabaseHost = new URL(env.VITE_SUPABASE_URL).host;
 if (channel === 'production') {
   // The hosted production project, or (self-hosted, from the switch-over) the cloud address itself.
   if (supabaseHost !== `${PRODUCTION_SUPABASE_REF}.supabase.co` && supabaseHost !== new URL(cloudUrl).host)
-    throw new Error(`A production hub must use the production Supabase project or ${new URL(cloudUrl).host}, not ${supabaseHost}`);
+    throw new Error(
+      `A production hub must use the production Supabase project or ${new URL(cloudUrl).host}, not ${supabaseHost}`,
+    );
   if (!cloudUrl.startsWith('https://')) throw new Error('A production hub must talk to the cloud over https');
   const health = await fetch(`${cloudUrl}/health/ready`, { signal: AbortSignal.timeout(20_000) })
     .then((r) => r.json())

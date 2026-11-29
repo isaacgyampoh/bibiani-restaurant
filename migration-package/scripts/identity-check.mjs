@@ -27,20 +27,29 @@ for (const r of rows) {
     failed++;
     continue;
   }
-  const me = await fetch(`${process.env.WEB}/v1/me`, { headers: { authorization: `Bearer ${body.access_token}` } });
+  const me = await fetch(`${process.env.WEB}/v1/me`, {
+    headers: { authorization: `Bearer ${body.access_token}` },
+  });
   const m = await me.json();
   // What the records say this login is: the staff member (roles and branches) or the paired device.
   const [staff] = await sql`select s.id from public.staff s where s.user_id = ${r.user_id} and s.is_active`;
-  const [device] = await sql`select d.id, d.kind, d.branch_id from public.devices d where d.auth_user_id = ${r.user_id} and d.is_active`;
+  const [device] =
+    await sql`select d.id, d.kind, d.branch_id from public.devices d where d.auth_user_id = ${r.user_id} and d.is_active`;
   let expectBranches = [];
   if (staff) {
     const roles = await sql`select sr.branch_id from public.staff_roles sr where sr.staff_id = ${staff.id}`;
     expectBranches = roles.some((x) => x.branch_id === null)
-      ? (await sql`select b.id from public.branches b join public.staff s on s.restaurant_id = b.restaurant_id where s.id = ${staff.id} and b.is_active`).map((b) => b.id)
+      ? (
+          await sql`select b.id from public.branches b join public.staff s on s.restaurant_id = b.restaurant_id where s.id = ${staff.id} and b.is_active`
+        ).map((b) => b.id)
       : [...new Set(roles.map((x) => x.branch_id))];
   } else if (device) expectBranches = [device.branch_id];
   const gotBranches = (m.branches ?? []).map((b) => b.id);
-  const who = staff ? m.kind === 'staff' && m.staffId === staff.id : device ? m.kind === 'device' && m.device?.id === device.id : false;
+  const who = staff
+    ? m.kind === 'staff' && m.staffId === staff.id
+    : device
+      ? m.kind === 'device' && m.device?.id === device.id
+      : false;
   const sameBranches = JSON.stringify([...expectBranches].sort()) === JSON.stringify([...gotBranches].sort());
   const pass = me.status === 200 && who && sameBranches;
   if (pass) ok++;
