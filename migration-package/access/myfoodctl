@@ -104,12 +104,13 @@ case "${1:-}" in
     echo "== local platform dumps (names, sizes)"; ls -la /srv/central/backups 2>/dev/null | grep -iE 'myfood|globals' | tail -6
     echo "== off-site staging folder"; ls -la /srv/central/backups/offsite 2>/dev/null | tail -8
     echo "== last nightly run (log lines)"; tail -n 400 /srv/central/logs/backup.log 2>/dev/null | grep -iE 'myfood|offsite|upload|encrypt|FAIL|error|done|complete' | tail -15 ;;
-  cleanup)      # disk: MY FOOD's old images, the test-runner image, build cache older than 2 h
+  cleanup)      # disk: MY FOOD's old images, the test-runner image, build cache older than 2 h (or $2: 10m, 1h, 24h)
+    [[ "${2:-2h}" =~ ^[0-9]+[mh]$ ]] || die "cleanup [<age> like 10m, 2h]"
     docker system df
     cur="$(docker inspect -f '{{.Config.Image}}' myfood-api 2>/dev/null | cut -d: -f2)"
     for img in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^myfood-(api|web):' | grep -v ":$cur$"); do docker rmi "$img" >/dev/null && echo "removed $img"; done
     docker rmi mcr.microsoft.com/playwright:v1.63.0-noble >/dev/null 2>&1 && echo "removed the test-runner image" || true
-    docker builder prune -f --filter until=2h | tail -1
+    docker builder prune -f --filter until=${2:-2h} | tail -1
     docker system df ;;
   status-backups)
     cat "$HOME_D/backups/status" 2>/dev/null || echo "no nightly backup yet"; ls -la "$HOME_D/backups" | tail -6 ;;
