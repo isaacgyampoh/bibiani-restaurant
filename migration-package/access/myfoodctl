@@ -144,6 +144,40 @@ case "${1:-}" in
         from auth.users u left join staff s on s.user_id = u.id left join devices d on d.auth_user_id = u.id
         where u.id = any(string_to_array('$ids', ',')::uuid[]) order by 1; commit;"
     fi ;;
+  print-audit)  # read-only: the print queue by day, kind, printer and status
+    docker exec -i central-postgres psql -X -q -U supabase_admin -d myfood -P pager=off <<'SQL'
+begin read only;
+select j.status, count(*) as jobs, min(j.created_at)::date as oldest, max(j.created_at)::date as newest
+  from print_jobs j group by 1 order by 1;
+select to_char(j.created_at, 'YYYY-MM-DD') as day, j.kind, coalesce(d.name, '?') as printer, count(*) as waiting,
+       count(distinct j.order_id) as orders
+  from print_jobs j left join devices d on d.id = j.printer_id
+  where j.status in ('pending', 'failed', 'claimed') group by 1, 2, 3 order by 1 desc, 2, 3;
+select count(*) filter (where created_at > now() - interval '24 hours') as waiting_last_24h,
+       count(*) filter (where created_at <= now() - interval '24 hours') as waiting_older
+  from print_jobs where status in ('pending', 'failed', 'claimed');
+commit;
+SQL
+    ;;
+  print-expire) # owner-approved: unprinted jobs older than <hours> are EXPIRED (kept, reason recorded)
+    h="${2:-}"; [[ "$h" =~ ^[0-9]+$ ]] && [ "$h" -ge 24 ] || die "print-expire <hours, at least 24>"
+    docker exec -i central-postgres psql -X -q -v ON_ERROR_STOP=1 -U supabase_admin -d myfood -v h="$h" <<'SQL'
+begin;
+create temp table x on commit drop as
+  select id, restaurant_id, branch_id, order_id from print_jobs
+  where status in ('pending', 'failed', 'claimed') and created_at < now() - make_interval(hours => :h);
+update print_jobs j set status = 'cancelled', claim_id = null, claimed_by_device_id = null, lease_expires_at = null,
+  last_error = 'Expired: not printed within ' || :h || ' hours (owner-approved clean-up 2026-11-30; reprint deliberately if needed)',
+  version = j.version + 1
+  from x where x.id = j.id;
+insert into audit_logs (restaurant_id, branch_id, action, entity_type, entity_id, before_data, after_data)
+  select restaurant_id, branch_id, 'print_job.bulk_expire', 'print_job', 'bulk', jsonb_build_object('waiting', count(*)),
+         jsonb_build_object('expired', count(*), 'older_than_hours', :h)
+  from x group by restaurant_id, branch_id;
+select count(*) as expired, count(distinct order_id) as orders from x;
+commit;
+SQL
+    ;;
   monitor)      # the 5-minute health check's latest result, and the switch-over session sync
     cat /srv/myfood/monitor/status 2>/dev/null || echo "no check yet"; tail -5 /srv/myfood/monitor/log 2>/dev/null
     echo "== session sync from hosted Supabase"; tail -3 /var/log/myfood-auth-sync.log 2>/dev/null || echo "  not run" ;;
@@ -153,5 +187,5 @@ case "${1:-}" in
     ls -1 /srv/central/backups/offsite | grep -E '^myfood' | tail -4 ;;
   stop|start)   # MY FOOD's own containers only
     for c in $(ours); do docker "$1" "$c" >/dev/null; echo "$1 $c"; done ;;
-  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|offsite|offsite-verify|backup-now|report|monitor|cleanup|status-backups|stop|start}"; exit 2 ;;
+  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|offsite|offsite-verify|backup-now|report|monitor|print-audit|print-expire|cleanup|status-backups|stop|start}"; exit 2 ;;
 esac
