@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# estherctl -- the ONLY privileged command esther-deploy may run (sudo), replacing its docker-group
+# membership (which is root-equivalent on a server shared with MY FOOD, Everytinroom and Bedtime).
+#
+#   sudo estherctl [--release <commit>] <action> [args]
+#
+# Every action runs on Esther's compose project ONLY, from a configuration that is first RESOLVED as root
+# (docker compose config), checked against compose-policy.py (no privileged/host/socket/foreign mounts or
+# networks, no published ports) and frozen into a root-owned file; docker then runs from that frozen copy,
+# so nothing esther-deploy can edit is read between the check and the run. Images build in Docker's build
+# sandbox. Flags that would widen a container (-v, -p, --privileged, --cap-add, ...) are refused.
+set -euo pipefail
+umask 077
+ROOT=/srv/esther; LIB=/usr/local/lib/estherctl; RUN=/run/estherctl
+die () { echo "estherctl: $*" >&2; exit 2; }
+release=""
+if [ "${1:-}" = --release ]; then
+  [[ "${2:-}" =~ ^[0-9a-f]{7,40}$ ]] || die "--release <commit>"; release="$2"; shift 2
+fi
+act="${1:-}"; shift || true
+
+if [ "$act" = finalize ]; then   # one way: only REMOVES esther-deploy from the docker group
+  if id -nG esther-deploy | tr ' ' '\n' | grep -qx docker; then gpasswd -d esther-deploy docker >/dev/null; echo "esther-deploy removed from the docker group"
+  else echo "esther-deploy is not in the docker group"; fi
+  exit 0
+fi
+
+if [ -n "$release" ]; then wd="$ROOT/releases/$release/deployment"; else wd="$(readlink -f "$ROOT/current")/deployment"; fi
+wd="$(readlink -f "$wd")"; case "$wd" in "$ROOT"/releases/*/deployment) ;; *) die "not an Esther release: $wd" ;; esac
+[ -f "$wd/docker-compose.yml" ] || die "no compose file in $wd"
+rel="${release:-$(cat "$wd/../.release" 2>/dev/null || true)}"; [[ "$rel" =~ ^[0-9a-f]{7,40}$ ]] || die "release unknown"
+
+# Resolve, check, freeze.
+install -d -m 0700 "$RUN"; frozen="$RUN/esther-$rel.json"
+( cd "$wd" && RELEASE="$rel" docker compose -p esther --profile tools config --format json ) > "$frozen.tmp" || die "compose config failed"
+python3 "$LIB/compose-policy.py" < "$frozen.tmp" || { rm -f "$frozen.tmp"; die "configuration refused by policy"; }
+mv -f "$frozen.tmp" "$frozen"
+dc () { docker compose -p esther --project-directory "$wd" -f "$frozen" --profile tools "$@"; }
+
+svc () { [[ "$1" =~ ^(postgres|worker|web|tools)$ ]] || die "unknown service: $1"; }
+# Flags allowed before the service name, per action. Everything else that starts with '-' is refused.
+flags () {  # flags <allowed-regex> args... ; prints the index of the first non-flag argument
+  local re="$1"; shift; local i=0 want=0
+  for a in "$@"; do
+    if [ "$want" = 1 ]; then want=0; i=$((i+1)); continue; fi
+    case "$a" in -*) [[ "$a" =~ ^($re)$ ]] || die "flag not allowed: $a"
+                     [[ "$a" =~ ^(--entrypoint|-e|--tail|--format)$ ]] && want=1 ;; *) break ;; esac
+    i=$((i+1))
+  done; echo "$i"
+}
+case "$act" in
+  check)   echo "release $rel: configuration allowed by policy" ;;
+  build)   for s in "$@"; do svc "$s"; done; dc build "$@" ;;
+  up)      n=$(flags '-d|--no-deps' "$@"); for s in "${@:$((n+1))}"; do svc "$s"; done; dc up "$@" ;;
+  stop|restart) for s in "$@"; do svc "$s"; done; dc "$act" "$@" ;;
+  ps)      n=$(flags '--format|-a' "$@"); dc ps "$@" ;;
+  logs)    n=$(flags '--tail' "$@"); for s in "${@:$((n+1))}"; do svc "$s"; done; dc logs "$@" ;;
+  exec)    n=$(flags '-T|-e' "$@"); s="${@:$((n+1)):1}"; svc "$s"; dc exec "$@" ;;
+  run)     n=$(flags '--rm|-T|--no-deps|--entrypoint|-e' "$@"); s="${@:$((n+1)):1}"; svc "$s"; dc run "$@" ;;
+  volume-exists) [[ "${1:-}" =~ ^[a-z_]+$ ]] || die "volume-exists <name>"; docker volume inspect "esther_$1" >/dev/null 2>&1 || docker volume inspect "$1" >/dev/null 2>&1 ;;
+  *) echo "usage: estherctl [--release <commit>] {check|build|up|stop|restart|ps|logs|exec|run|volume-exists|finalize}"; exit 2 ;;
+esac
