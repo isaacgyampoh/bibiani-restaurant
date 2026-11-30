@@ -317,6 +317,17 @@ rs="$(docker inspect -f '{{.RestartCount}}' myfood-objects 2>/dev/null || echo 0
 [ "$(age_min "$(ls -1t /srv/myfood/backups/snapshots/*.dump 2>/dev/null | head -1)")" -le 15 ] || p+=("5-minute snapshot stale")
 grep -q ' offsite OK ' /srv/myfood/backups/offsite-status 2>/dev/null && [ "$(age_min /srv/myfood/backups/offsite-status)" -le 240 ] || p+=("off-site backup stale or failed")
 used="$(df --output=pcent / | tail -1 | tr -dc 0-9)"; [ "$used" -lt 85 ] || p+=("disk ${used}% full")
+# HTTPS certificate: at least 14 days left (Caddy renews at 30).
+end="$(echo | timeout 15 openssl s_client -connect 127.0.0.1:443 -servername "$host" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)"
+if [ -z "$end" ]; then p+=("certificate unreadable"); else [ $(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 )) -ge 14 ] || p+=("certificate expires $end"); fi
+docker exec central-postgres pg_isready -q -U supabase_admin -d myfood || p+=("database not accepting connections")
+q () { docker exec -i central-postgres psql -XAtq -U supabase_admin -d "$1" -c "$2" 2>/dev/null; }
+[ "$(q postgres "select count(*) from cron.job_run_details d join cron.job j using (jobid) where j.database = 'myfood' and d.status = 'failed' and d.start_time > now() - interval '30 minutes'")" = 0 ] || p+=("scheduled job failing")
+# Printing (counts only): failures in the last hour, and a paired print agent silent for 10 minutes while jobs wait.
+pf="$(q myfood "select count(*) from print_jobs where status in ('failed','dead') and coalesce(last_attempt_at, created_at) > now() - interval '1 hour'")"
+[ "${pf:-0}" -lt 3 ] || p+=("${pf} print jobs failing")
+pw="$(q myfood "select count(*) from print_jobs j join printers pr on pr.device_id = j.printer_id join devices a on a.id = pr.agent_device_id where j.status = 'pending' and j.created_at > now() - interval '6 hours' and a.is_active and (a.last_heartbeat_at is null or a.last_heartbeat_at < now() - interval '10 minutes')")"
+[ "${pw:-0}" = 0 ] || p+=("print agent offline with ${pw} tickets waiting")
 now="$(date -u +%FT%TZ)"
 if [ ${#p[@]} -eq 0 ]; then state=OK; msg="MY FOOD OK"; else state=PROBLEM; msg="MY FOOD: $(IFS='; '; echo "${p[*]}")"; fi
 echo "$now $msg" > "$D/status"; echo "$now $msg" >> "$D/log"; tail -n 2000 "$D/log" > "$D/log.tmp" && mv "$D/log.tmp" "$D/log"
