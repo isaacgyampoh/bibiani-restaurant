@@ -294,6 +294,45 @@ if [ -n "$RESTORE" ]; then
   rm -rf "$PH"
 fi
 
+# ── 6f. alerts: MY FOOD's own ntfy (authenticated) at alerts.chefelisha.cc ───────────────────────
+# ntfy.sh topics are readable by anyone who knows the name; this one denies everything by default:
+# the owner reads with their own login (password set with `myfoodctl set-secret NTFY_OWNER_PASSWORD`),
+# the monitor publishes with a write-only login generated here. Only when the owner password exists.
+NTFY_OWNER_PW="$(cat /var/lib/myfood/secrets/NTFY_OWNER_PASSWORD 2>/dev/null || true)"
+if [ -n "$NTFY_OWNER_PW" ] && [ "$PLAIN" != 1 ]; then
+  NDIR="$ROOT_DIR/apps/$NAME/ntfy"; install -d -m 0750 "$NDIR"
+  cat > "$NDIR/server.yml" <<'NTFYCONF'
+base-url: "https://alerts.chefelisha.cc"
+behind-proxy: true
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+cache-file: "/var/lib/ntfy/cache.db"
+cache-duration: "72h"
+enable-signup: false
+enable-login: true
+NTFYCONF
+  docker volume inspect myfood_ntfy >/dev/null 2>&1 || docker volume create --label central.app=myfood myfood_ntfy >/dev/null
+  if ! docker inspect myfood-ntfy >/dev/null 2>&1; then
+    docker run -d --name myfood-ntfy --restart unless-stopped --network "app_${DNS_NAME}_edge" --memory 64m \
+      --log-opt max-size=10m --log-opt max-file=3 -v myfood_ntfy:/var/lib/ntfy -v "$NDIR/server.yml:/etc/ntfy/server.yml:ro" \
+      binwiederhier/ntfy:v2.11.0 serve >/dev/null
+    sleep 3
+  fi
+  PUB_PW="$(get "$ENVF" MYFOOD_NTFY_PUBLISH_PASSWORD)"; [ -n "$PUB_PW" ] || { PUB_PW="$(openssl rand -hex 24)"; put "$ENVF" MYFOOD_NTFY_PUBLISH_PASSWORD "$PUB_PW"; }
+  nt () { docker exec -i "$@"; }
+  nt -e NTFY_PASSWORD="$NTFY_OWNER_PW" myfood-ntfy ntfy user add owner >/dev/null 2>&1 \
+    || nt -e NTFY_PASSWORD="$NTFY_OWNER_PW" myfood-ntfy ntfy user change-pass owner >/dev/null 2>&1 || true
+  nt -e NTFY_PASSWORD="$PUB_PW" myfood-ntfy ntfy user add monitor >/dev/null 2>&1 \
+    || nt -e NTFY_PASSWORD="$PUB_PW" myfood-ntfy ntfy user change-pass monitor >/dev/null 2>&1 || true
+  nt myfood-ntfy ntfy access owner myfood-alerts read-only >/dev/null
+  nt myfood-ntfy ntfy access monitor myfood-alerts write-only >/dev/null
+  install -m 0600 /dev/null /var/lib/myfood/secrets/NTFY_PUBLISH; printf 'monitor:%s' "$PUB_PW" > /var/lib/myfood/secrets/NTFY_PUBLISH
+  echo "  alerts: https://alerts.chefelisha.cc/myfood-alerts (deny-all; owner reads, monitor writes)"
+  ALERTS_HOST=alerts.chefelisha.cc
+else
+  ALERTS_HOST=""
+fi
+
 # ── 6d. MY FOOD monitor (every 5 minutes, on the server: works with every Mac switched off) ──
 # Checks production readiness through the restaurant's own address, MY FOOD's containers, the photo
 # store, backup freshness and disk. A CHANGE of state (problem / recovered) is pushed to the ntfy topic
@@ -333,10 +372,14 @@ if [ ${#p[@]} -eq 0 ]; then state=OK; msg="MY FOOD OK"; else state=PROBLEM; msg=
 echo "$now $msg" > "$D/status"; echo "$now $msg" >> "$D/log"; tail -n 2000 "$D/log" > "$D/log.tmp" && mv "$D/log.tmp" "$D/log"
 chgrp myfood-deploy "$D/status" "$D/log"; chmod 640 "$D/status" "$D/log"
 prev="$(cat "$D/state" 2>/dev/null || echo OK)"; echo "$state" > "$D/state"
-T="$(cat /var/lib/myfood/secrets/NTFY_TOPIC 2>/dev/null || true)"
-if [ -n "$T" ] && [ "$state" != "$prev" ]; then
-  curl -s --max-time 15 -H "Title: $([ $state = OK ] && echo 'MY FOOD recovered' || echo 'MY FOOD problem')" \
-    -H "Priority: $([ $state = OK ] && echo default || echo high)" -d "$msg" "https://ntfy.sh/$T" >/dev/null || true
+if [ "$state" != "$prev" ]; then
+  title="$([ $state = OK ] && echo 'MY FOOD recovered' || echo 'MY FOOD problem')"; prio="$([ $state = OK ] && echo default || echo high)"
+  if [ -s /var/lib/myfood/secrets/NTFY_PUBLISH ]; then   # authenticated, on this server
+    curl -s --max-time 15 -u "$(cat /var/lib/myfood/secrets/NTFY_PUBLISH)" -H "Title: $title" -H "Priority: $prio" -d "$msg" \
+      --resolve alerts.chefelisha.cc:443:127.0.0.1 https://alerts.chefelisha.cc/myfood-alerts >/dev/null || true
+  elif [ -s /var/lib/myfood/secrets/NTFY_TOPIC ]; then
+    curl -s --max-time 15 -H "Title: $title" -H "Priority: $prio" -d "$msg" "https://ntfy.sh/$(cat /var/lib/myfood/secrets/NTFY_TOPIC)" >/dev/null || true
+  fi
 fi
 MONITOR
   chmod 0755 /usr/local/sbin/myfood-monitor
@@ -489,6 +532,9 @@ hosts="$(printf '%s, ' "${WEB_HOSTS[@]}" | sed 's/, $//')"
 # Caddy's own "successfully reloaded" line; otherwise put the previous site back and signal again.
 NEW="$(mktemp)"
 sed "s|__WEB_HOSTS__|$hosts|; s|__APP_DNS__|$APP_DNS|g" "$REPO/migration-package/compose/myfood-web.caddy.tmpl" > "$NEW"
+if [ -n "${ALERTS_HOST:-}" ]; then
+  printf '\n# MY FOOD alerts (ntfy, authenticated; deploy.sh 6f)\n%s {\n\treverse_proxy myfood-ntfy:80\n}\n' "$ALERTS_HOST" >> "$NEW"
+fi
 if ! docker exec central-caddy caddy list-modules 2>/dev/null | grep -qx 'http.handlers.rate_limit'; then
   sed -i '/# BEGIN rate_limit/,/# END rate_limit/d' "$NEW"
   echo "  this server's Caddy has no rate-limit module: site served without per-address limits"

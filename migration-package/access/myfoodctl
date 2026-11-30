@@ -10,7 +10,7 @@ umask 077
 REPO_URL=https://github.com/isaacgyampoh/bibiani-restaurant.git
 STATE=/var/lib/myfood; SRC=$STATE/src; SEC=$STATE/secrets; HOME_D=/srv/myfood
 ALLOWED_HOSTS=" myfood.169-58-120-116.sslip.io www.chefelisha.cc chefelisha.cc "
-SECRET_NAMES=" PIN_PEPPER R2_BUCKET R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_REGION BACKUP_KEY MONITOR_TOKEN NTFY_TOPIC SUPABASE_SYNC_DSN "
+SECRET_NAMES=" PIN_PEPPER R2_BUCKET R2_ENDPOINT R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_REGION BACKUP_KEY MONITOR_TOKEN NTFY_TOPIC SUPABASE_SYNC_DSN NTFY_OWNER_PASSWORD "
 die () { echo "myfoodctl: $*" >&2; exit 2; }
 git_ () { if command -v git >/dev/null; then git "$@"; else docker run --rm -v "$STATE:$STATE" -w "$PWD" alpine/git:v2.47.2 "$@"; fi; }
 ours () { docker ps -a --format '{{.Names}}' | grep -E '^(myfood-|myfood\.)' || true; }
