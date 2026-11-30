@@ -159,6 +159,18 @@ elif [ -z "$(get "$ENVF" PIN_PEPPER 2>/dev/null)" ]; then
   put "$ENVF" PIN_PEPPER "$(openssl rand -hex 32)"
 fi
 RELEASE="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || date -u +%Y%m%d%H%M)"
+# Infrastructure-only deploys must not restart the restaurant's app: when nothing the images are built
+# from differs from the RUNNING release (and the web address is the same), its images are reused and the
+# app containers stay as they are.
+REUSE=0; RUNNING="$(docker inspect -f '{{.Config.Image}}' myfood-api 2>/dev/null | cut -d: -f2 || true)"
+if [ -n "$RUNNING" ] && [ "$RUNNING" != "$RELEASE" ] \
+   && docker image inspect "myfood-api:$RUNNING" "myfood-web:$RUNNING" >/dev/null 2>&1 \
+   && git -C "$REPO" cat-file -e "$RUNNING^{commit}" 2>/dev/null \
+   && git -C "$REPO" diff --quiet "$RUNNING" HEAD -- apps packages package.json pnpm-lock.yaml pnpm-workspace.yaml \
+        supabase/migrations docs/manual migration-package/docker migration-package/compose/myfood.compose.yml \
+   && [ "$(get "$ENVF" MYFOOD_WEB_HOST)" = "${WEB_HOSTS[0]}" ]; then
+  REUSE=1; RELEASE="$RUNNING"
+fi
 put "$ENVF" MYFOOD_SUPABASE_URL "$SCHEME://${WEB_HOSTS[0]}"   # same origin: Auth/Storage/Realtime under the web address
 put "$ENVF" MYFOOD_APP_URL "$SCHEME://${WEB_HOSTS[0]}"
 # Sessions issued by the hosted Supabase project stay valid until screens reload (its PUBLIC signing
@@ -259,6 +271,9 @@ else
 fi
 
 # ── 6. images and containers ───────────────────────────────────────────────
+if [ "$REUSE" = 1 ]; then
+  say "6. MY FOOD app unchanged since the running release $RELEASE: images reused, app not restarted"
+else
 say "6. Building MY FOOD $RELEASE and starting it"
 ANON="$(get "$APP_ENV" ANON_KEY)"
 docker build -q -f "$REPO/migration-package/docker/api.Dockerfile" -t "myfood-api:$RELEASE" "$REPO" >/dev/null
@@ -266,6 +281,7 @@ WS_ORIGIN="$([ $PLAIN = 1 ] && echo ws || echo wss)://${WEB_HOSTS[0]}"
 docker build -q -f "$REPO/migration-package/docker/web.Dockerfile" -t "myfood-web:$RELEASE" \
   --build-arg SUPABASE_URL="$SCHEME://${WEB_HOSTS[0]}" --build-arg SUPABASE_ANON_KEY="$ANON" \
   --build-arg SUPABASE_WS_ORIGIN="$WS_ORIGIN" "$REPO" >/dev/null
+fi
 # The API reaches the Supabase-compatible host through the platform's Caddy on the private network.
 CADDY_IP="$(docker inspect -f "{{with index .NetworkSettings.Networks \"app_${APP_DNS}_edge\"}}{{.IPAddress}}{{end}}" central-caddy)"
 [ -n "$CADDY_IP" ] || die "central-caddy has no address on app_${APP_DNS}_edge (MY FOOD's own network)"
