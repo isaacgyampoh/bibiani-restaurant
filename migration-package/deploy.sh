@@ -389,8 +389,11 @@ now="$(date -u +%FT%TZ)"
 if [ ${#p[@]} -eq 0 ]; then state=OK; msg="MY FOOD OK"; else state=PROBLEM; msg="MY FOOD: $(IFS='; '; echo "${p[*]}")"; fi
 echo "$now $msg" > "$D/status"; echo "$now $msg" >> "$D/log"; tail -n 2000 "$D/log" > "$D/log.tmp" && mv "$D/log.tmp" "$D/log"
 chgrp myfood-deploy "$D/status" "$D/log"; chmod 640 "$D/status" "$D/log"
-prev="$(cat "$D/state" 2>/dev/null || echo OK)"; echo "$state" > "$D/state"
-if [ "$state" != "$prev" ]; then
+# Alert when the SET of problems changes (a new problem while another persists must still alert);
+# counts inside a message (e.g. tickets waiting) do not count as a change.
+sig="$(printf '%s' "$msg" | sed 's/[0-9]\+//g')"
+prev="$(cat "$D/state" 2>/dev/null || echo 'MY FOOD OK')"; echo "$sig" > "$D/state"
+if [ "$sig" != "$prev" ]; then
   title="$([ $state = OK ] && echo 'MY FOOD recovered' || echo 'MY FOOD problem')"; prio="$([ $state = OK ] && echo default || echo high)"
   if [ -s /var/lib/myfood/secrets/NTFY_PUBLISH ]; then   # authenticated, on this server
     curl -s --max-time 15 -u "$(cat /var/lib/myfood/secrets/NTFY_PUBLISH)" -H "Title: $title" -H "Priority: $prio" -d "$msg" \
