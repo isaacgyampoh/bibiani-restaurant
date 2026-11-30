@@ -70,4 +70,26 @@ describe('transition token verifier', () => {
     );
     await expect(v.verify('not-a-token')).rejects.toThrow(/Invalid access token/);
   });
+
+  it("ends by itself: after the deadline hosted sessions are refused, the server's own still accepted", async () => {
+    const { hosted, es, hs } = await setup();
+    let clock = new Date('2026-12-02T11:00:00Z');
+    const jwk = { ...(await exportJWK(hosted.publicKey)), alg: 'ES256', kid: 'k1', use: 'sig' };
+    const v = new TransitionTokenVerifier(
+      new JwksTokenVerifier(SERVER, undefined, { jwtSecret: SECRET, issuer: `${SERVER}/auth/v1` }),
+      HOSTED,
+      { keys: [jwk] },
+      undefined,
+      new Date('2026-12-02T12:00:00Z'),
+      () => clock,
+    );
+    await expect(v.verify(await es(hosted.privateKey, `${HOSTED}/auth/v1`))).resolves.toMatchObject({
+      authUserId: 'user-1',
+    });
+    clock = new Date('2026-12-02T12:00:01Z');
+    await expect(v.verify(await es(hosted.privateKey, `${HOSTED}/auth/v1`))).rejects.toThrow(
+      /transition has ended/,
+    );
+    await expect(v.verify(await hs(`${SERVER}/auth/v1`))).resolves.toMatchObject({ authUserId: 'user-1' });
+  });
 });

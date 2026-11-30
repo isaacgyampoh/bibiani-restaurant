@@ -338,13 +338,13 @@ fi
 # Screens and desktop apps not yet reloaded/updated keep refreshing their session with hosted Supabase;
 # every 5 minutes those sessions are brought here (read-only there, add/update only here), so a device
 # that reloads or updates later is still signed in. Runs only while /var/lib/myfood/secrets/
-# SUPABASE_SYNC_DSN exists and stops by itself after 2026-12-03 (hosted Supabase ends 2026-12-01).
+# SUPABASE_SYNC_DSN exists and stops by itself after 2026-12-02, deleting it (hosted Supabase ends 2026-12-01).
 if [ -d /srv/myfood ]; then
   cat > /usr/local/sbin/myfood-auth-sync <<'SYNC'
 #!/usr/bin/env bash
 set -uo pipefail; umask 077
 F=/var/lib/myfood/secrets/SUPABASE_SYNC_DSN; [ -s "$F" ] || exit 0
-[ "$(date -u +%Y%m%d)" -le 20261203 ] || { rm -f "$F"; echo "$(date -Is) transition over: sync stopped, connection string deleted"; exit 0; }
+[ "$(date -u +%Y%m%d)" -le 20261202 ] || { rm -f "$F"; echo "$(date -Is) transition over: sync stopped, connection string deleted"; exit 0; }
 exec 7>/run/myfood-auth-sync.lock; flock -n 7 || exit 0
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 q () { docker run --rm -i -e PGOPTIONS='-c default_transaction_read_only=on' postgres:17-alpine psql "$(cat "$F")" -XAtq -v ON_ERROR_STOP=1 -c "copy ($1) to stdout with (format csv)" > "$T/$2"; }

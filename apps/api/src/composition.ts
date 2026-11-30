@@ -36,6 +36,7 @@ export function compose(env: Record<string, string | undefined> = process.env) {
           JSON.parse(env.AUTH_TRANSITION_JWKS),
           // Who still signs in with a hosted session: tells when the transition can end.
           (authUserId) => logger.info('auth.hosted_session', { authUserId }),
+          env.AUTH_TRANSITION_UNTIL ? new Date(env.AUTH_TRANSITION_UNTIL) : undefined,
         )
       : primary;
   const logger = createJsonLogger({

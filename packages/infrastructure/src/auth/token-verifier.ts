@@ -96,6 +96,9 @@ export class TransitionTokenVerifier implements AccessTokenVerifier {
     hostedKeys: JSONWebKeySet,
     /** Told (at most every 10 minutes per login) when a hosted-project session is accepted. */
     private readonly onHosted?: (authUserId: string) => void,
+    /** After this moment hosted-project sessions are refused: the transition ends by itself. */
+    private readonly until?: Date,
+    private readonly now: () => Date = () => new Date(),
   ) {
     const base = hostedSupabaseUrl.replace(/\/+$/, '');
     this.hostedIssuer = `${base}/auth/v1`;
@@ -110,6 +113,8 @@ export class TransitionTokenVerifier implements AccessTokenVerifier {
       return Promise.reject(new InvalidTokenError('malformed'));
     }
     if (iss !== this.hostedIssuer) return this.primary.verify(token);
+    if (this.until && this.now() > this.until)
+      return Promise.reject(new InvalidTokenError('the hosted-project transition has ended'));
     return this.hosted.verify(token).then((v) => {
       const now = Date.now();
       if (this.onHosted && (this.seen.get(v.authUserId) ?? 0) < now - 600_000) {

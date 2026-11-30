@@ -31,6 +31,8 @@ services:
       # Transition off hosted Supabase: sessions it issued stay valid (its published keys, static).
       AUTH_TRANSITION_SUPABASE_URL: ${MYFOOD_TRANSITION_SUPABASE_URL:-}
       AUTH_TRANSITION_JWKS: ${MYFOOD_TRANSITION_JWKS:-}
+      # The transition ends by itself: hosted sessions refused after this moment (hosted Supabase ends 2026-12-01).
+      AUTH_TRANSITION_UNTIL: "2026-12-02T12:00:00Z"
     # The API calls the Supabase-compatible host by its public name, mapped to the platform's Caddy
     # on the private network (deploy.sh), so it never depends on DNS or hairpin routing.
     extra_hosts:
