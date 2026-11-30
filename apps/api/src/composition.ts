@@ -45,6 +45,7 @@ export function compose(env: Record<string, string | undefined> = process.env) {
   });
   const db = createPostgresDatabase(required('DATABASE_URL'), { max: Number(env.DB_POOL_MAX ?? 5) });
   const app = createApplication({
+    printJobMaxAgeMinutes: env.PRINT_JOB_MAX_AGE_MINUTES ? Number(env.PRINT_JOB_MAX_AGE_MINUTES) : undefined,
     // Secret key used ONLY here, server-side, for creating staff/device logins.
     auth: new SupabaseAuthDirectory(
       supabaseUrl,

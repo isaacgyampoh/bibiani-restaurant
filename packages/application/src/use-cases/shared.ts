@@ -43,6 +43,12 @@ export interface Dependencies {
   images?: ImageStore;
   /** Public web address, for links in emails (e.g. PIN recovery). */
   publicUrl?: string;
+  /**
+   * Print jobs not printed within this many minutes are expired (cancelled, kept in history) instead
+   * of printed when an agent comes back: a PC that was off for days must not print days of old
+   * tickets. Deliberate reprints are new jobs and print. Default 360 (6 hours).
+   */
+  printJobMaxAgeMinutes?: number;
 }
 
 /**

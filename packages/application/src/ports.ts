@@ -318,6 +318,8 @@ export interface PrintJobRecord {
   leaseExpiresAt: Date | null;
   orderId: string | null;
   productionTicketId: string | null;
+  /** Why it last failed / was cancelled ("Expired: ..." when too old to print automatically). */
+  lastError?: string | null;
 }
 
 export type PrintJobPatch = Partial<{
@@ -480,6 +482,12 @@ export interface PrintJobRepository {
   expiredLeases(agentDeviceId: string, now: Date): Promise<PrintJobRecord[]>;
   /** Locks and returns ready jobs (skip locked) for printers driven by this agent. */
   lockReady(agentDeviceId: string, now: Date, limit: number): Promise<PrintJobRecord[]>;
+  /** Cancels (keeps) this agent's unprinted jobs created AND last queued before `before` (a deliberate retry re-queues); returns what it expired. */
+  expireStale(
+    agentDeviceId: string,
+    before: Date,
+    reason: string,
+  ): Promise<{ id: string; orderId: string | null }[]>;
   findForUpdate(jobId: string): Promise<PrintJobRecord | null>;
   update(jobId: string, patch: PrintJobPatch): Promise<void>;
   claimed(jobIds: readonly string[]): Promise<ClaimedPrintJob[]>;

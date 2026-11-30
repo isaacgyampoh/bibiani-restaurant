@@ -76,6 +76,19 @@ export class ClaimPrintJobs {
         log.add('print_job.lease_expired', { printJobId: job.id, orderId: job.orderId, next: next.status });
       }
 
+      // Old unprinted jobs are expired, not printed (configurable; history kept, reprint stays possible).
+      const maxAge = this.deps.printJobMaxAgeMinutes ?? 360;
+      const expired = await tx.printJobs.expireStale(
+        agent.deviceId,
+        new Date(now.getTime() - maxAge * 60_000),
+        `Expired: not printed within ${maxAge} minutes (reprint deliberately if still needed)`,
+      );
+      if (expired.length)
+        log.add('print_job.expired', {
+          count: expired.length,
+          orderIds: [...new Set(expired.map((e) => e.orderId).filter(Boolean))].slice(0, 50),
+        });
+
       const ready = await tx.printJobs.lockReady(agent.deviceId, now, cmd.limit);
       const leaseExpiresAt = new Date(now.getTime() + PRINT_RETRY_POLICY.leaseSeconds * 1000);
       for (const job of ready) {
@@ -188,7 +201,10 @@ export class RetryPrintJob {
       const job = await tx.printJobs.findForUpdate(jobId);
       if (!job) throw new DomainError('NOT_FOUND', 'Print job not found', { jobId });
       authorize(ctx.principal, 'print.manage', job.branchId);
-      if (job.status !== 'dead' && job.status !== 'failed') {
+      // An EXPIRED job (cancelled because it was too old to print automatically) may be printed
+      // deliberately by authorised staff; other cancelled jobs stay cancelled.
+      const expired = job.status === 'cancelled' && (job.lastError ?? '').startsWith('Expired:');
+      if (job.status !== 'dead' && job.status !== 'failed' && !expired) {
         throw new DomainError('INVALID_TRANSITION', `A ${job.status} print job cannot be retried`, { jobId });
       }
       await tx.printJobs.update(jobId, {

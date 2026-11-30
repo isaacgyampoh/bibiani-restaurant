@@ -811,6 +811,7 @@ function mapJob(r: Row): PrintJobRecord {
     leaseExpiresAt: dateOrNull(r.lease_expires_at),
     orderId: sn(r.order_id),
     productionTicketId: sn(r.production_ticket_id),
+    lastError: sn(r.last_error),
   };
 }
 
@@ -925,6 +926,19 @@ function printJobRepository(sql: Sql): PrintJobRepository {
         [agentDeviceId, now.toISOString(), limit],
       );
       return rows.map(mapJob);
+    },
+
+    async expireStale(agentDeviceId, before, reason) {
+      const rows = await sql.query(
+        `update print_jobs j set status = 'cancelled', last_error = $3, claim_id = null,
+           claimed_by_device_id = null, lease_expires_at = null, version = j.version + 1
+         from printers p join devices d on d.id = p.device_id
+         where p.device_id = j.printer_id and p.agent_device_id = $1 and d.is_active
+           and j.status in ('pending', 'failed') and j.created_at < $2 and j.next_attempt_at < $2
+         returning j.id, j.order_id`,
+        [agentDeviceId, before.toISOString(), reason],
+      );
+      return rows.map((r) => ({ id: s(r.id), orderId: r.order_id ? s(r.order_id) : null }));
     },
 
     async findForUpdate(jobId) {
