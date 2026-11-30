@@ -61,10 +61,13 @@ byte for byte. Copies on the Mac (`~/restaurant-migration/vault`, iCloud Drive "
 * **Database damaged, server fine** (lose ≤ 5 min): take the newest snapshot, restore with
   `deploy.sh --restore` from a reviewed commit (it verifies every table and reconciles), ≈ 5–10 min.
 * **Server lost** (lose ≤ 3 h): on any Ubuntu server with the platform bootstrapped, download the
-  newest `myfood-*.sql.gz.age` and `myfood_files-*.sql.gz.age`, decrypt with the owner's age key,
-  restore the database, the photo store and the configuration (RESTORE.txt inside the bundle), deploy,
-  point DNS. ≈ 45–60 min once a server is available. Not yet rehearsed end to end with decryption
-  (needs the owner's key).
+  newest `myfood-*.sql.gz.age` and `myfood_files-*.sql.gz.age` (`myfoodctl offsite-fetch` shows how),
+  decrypt with the owner's age key, create MY FOOD's roles (app_api, rp_api, myfood_auth,
+  myfood_storage, myfood_realtime, supabase_realtime_admin), restore the database, the photo store and
+  the configuration (RESTORE.txt inside the bundle), deploy, point DNS. ≈ 45–60 min once a server is
+  available. **Rehearsed 2026-11-30 from the bucket copies**: database restored with 0 errors and
+  reconciled with production (money totals, 22 logins, 14 devices identical); 330/330 photos
+  byte-identical; all configuration and secrets present.
 
 ## 5. Monitoring
 
@@ -74,6 +77,15 @@ byte for byte. Copies on the Mac (`~/restaurant-migration/vault`, iCloud Drive "
   `~/restaurant-migration/ntfy-topic.txt`, stored root-only on the server). `myfoodctl monitor` shows it.
 * **GitHub `monitor.yml`**: readiness, error rates and printing health via `/v1/ops/health`
   (GitHub runs it irregularly; the server monitor is the primary).
+
+## 5b. Printing protection
+
+Print jobs not printed within `PRINT_JOB_MAX_AGE_MINUTES` (default 360) expire when an agent next asks
+for work: status `cancelled`, reason `Expired: ...`, kept in the history. Authorised staff (print.manage)
+can still print an expired job deliberately (Retry, audited). Duplicates are prevented by `dedupe_key`,
+retries back off (2/5/15/30/60 s, 8 attempts, then `dead`), a possibly-repeated ticket is marked
+POSSIBLE DUPLICATE. `myfoodctl print-audit` shows the queue; `myfoodctl print-expire <hours ≥ 24>` is the
+owner-approved bulk clean-up (used 2026-11-30: 382 jobs from 4 Oct–27 Nov expired, 376 orders).
 
 ## 6. Desktop apps (MY FOOD Hub, MY FOOD Printing)
 
@@ -92,19 +104,24 @@ Supabase is frozen (`rp_api` NOLOGIN), not deleted. Before deleting:
 - [ ] `myfoodctl report` shows **no** logins still using a hosted session for 3 days running
 - [ ] every active device reloaded / on 1.1.3 (`report` → version column)
 - [ ] `compose/supabase-transition-jwks.json` removed and production redeployed (old sessions refused)
-- [ ] session sync stopped (`SUPABASE_SYNC_DSN` deleted; it stops itself after 2026-12-03)
+- [ ] session sync stopped (`SUPABASE_SYNC_DSN` deleted; it stops itself after 2026-12-02)
+- [x] old-token acceptance ends by itself 2026-12-02 12:00 UTC (`AUTH_TRANSITION_UNTIL`)
 - [ ] a final read-only full backup of Supabase kept (vault + off-site) — already taken 2026-11-29 22:50
 - [ ] the Cloudflare Worker `my-food-production` and the GitHub `deploy-cloudflare.yml` removed (rollback ends)
 - [ ] then the owner deletes the Supabase project in the dashboard
 
 ## 8. Open items
 
-* **Printing**: the only print agent (PRINT-AGENT-01, 1.1.1) was last seen 5 Oct; 397 print jobs are
-  queued. Starting it would print them all: cancel old jobs first (owner's decision).
+* **Printing**: the only print agent (PRINT-AGENT-01, 1.1.1) was last seen 5 Oct. Old jobs are expired
+  (above), so starting it prints nothing stale.
 * **R2**: needs *Workers R2 Storage: Edit* and *Account API Tokens: Edit* on the Cloudflare token.
 * **Esther hardening** (separate task, Esther's own maintenance window): `esther-deploy` is in the
   docker group (root-equivalent). Replace with a root-owned `estherctl` wrapper covering exactly what
   `deployment/deploy.sh`, `backup-and-ship.sh` and `migrate-staging-to-server.sh` run (compose build /
   up / run tools / logs / exec postgres), test a deploy, backup and rollback through it, then remove the
   group membership — following `BEDTIME-BEDDINGS-HOME/deploy/access/install-deploy-account.sh`.
-* **Key escrow**: copy "MY FOOD backup encryption key" (Keychain) into the owner's password manager.
+* **Key escrow**: the platform age key (owner's; it decrypts every off-site copy, which in turn contain
+  the Mac/iCloud BACKUP_KEY) is in `~/Downloads/everytinroom-backup-key.txt` on the Mac: move it into a
+  password manager / offline copy. No password manager is installed on the Mac.
+* **ntfy**: ntfy.sh topics cannot be access-protected without an account; the topic name is long and
+  random and alerts carry no data.
