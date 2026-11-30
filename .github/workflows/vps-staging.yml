@@ -222,9 +222,15 @@ jobs:
 
       - name: 6. Running deploy.sh again changes nothing
         run: |
+          started () { for c in myfood-api myfood-web myfood-auth myfood-storage myfood.realtime; do echo "$c $(sudo docker inspect -f '{{.State.StartedAt}}' $c)"; done; }
+          started > /tmp/started-before.txt
           sudo -E migration-package/deploy.sh --supabase-host "$SUPA" --web-host "$WEB" \
             --staging --plain-http --realtime 2>&1 | tee /tmp/deploy-3.log
           grep -q "applied 0, already present" /tmp/deploy-3.log
+          # Nothing of MY FOOD's was restarted by a deploy that changed nothing.
+          started > /tmp/started-after.txt
+          diff /tmp/started-before.txt /tmp/started-after.txt && echo "no MY FOOD container restarted" \
+            || { echo "::error::a repeat deploy restarted containers"; exit 1; }
 
       - name: Negative control — the suite must fail when the API is down
         run: |

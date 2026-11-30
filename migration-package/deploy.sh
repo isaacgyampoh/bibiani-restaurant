@@ -86,7 +86,7 @@ echo "  networks app_${DNS_NAME}_db, app_${DNS_NAME}_edge (MY FOOD only)"
 # No --domain: with one, provision-app.sh writes its generic site for this address and restarts the
 # shared Caddy on EVERY run; MY FOOD writes its own site in step 7 instead (one restart, only on change).
 # The address itself is set in the app's .env below, before Auth is (re)started with it.
-PROV=(--name "$NAME" --auth --storage)
+PROV=(--name "$NAME" --auth --storage --no-start)   # started below, once, with the final settings
 [ "$REALTIME" = 1 ] && PROV+=(--realtime)
 "$ROOT_DIR/provision-app.sh" "${PROV[@]}"
 APP_ENV="$ROOT_DIR/apps/$NAME/.env"
@@ -137,6 +137,8 @@ put "$APP_ENV" APP_DOMAIN "${WEB_HOSTS[0]}"   # Auth's issuer and link host, Sto
 put "$APP_ENV" AUTH_SITE_URL "$SCHEME://${WEB_HOSTS[0]}"
 put "$APP_ENV" AUTH_REDIRECT_URLS "$(printf "$SCHEME://%s/**," "${WEB_HOSTS[@]}" | sed 's/,$//')"
 ( cd "$ROOT_DIR/apps/$NAME" && ./compose.sh up -d >/dev/null )  # recreates only what changed
+# What provision-app.sh does after starting (storage grants, Realtime tenant): idempotent.
+[ -x "$ROOT_DIR/scripts/post-start.sh" ] && { "$ROOT_DIR/scripts/post-start.sh" --app "$NAME" >/dev/null 2>&1 || echo "  WARNING: post-start.sh did not complete"; }
 grep -q '^R2_BUCKET=SET-ME' "$APP_ENV" && echo "  WARNING: R2 is not configured: photo uploads will fail until R2_* are set in $APP_ENV" || true
 for svc in auth storage; do
   for _ in $(seq 1 40); do

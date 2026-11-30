@@ -115,13 +115,25 @@ Supabase is frozen (`rp_api` NOLOGIN), not deleted. Before deleting:
 * **Printing**: the only print agent (PRINT-AGENT-01, 1.1.1) was last seen 5 Oct. Old jobs are expired
   (above), so starting it prints nothing stale.
 * **R2**: needs *Workers R2 Storage: Edit* and *Account API Tokens: Edit* on the Cloudflare token.
-* **Esther hardening** (separate task, Esther's own maintenance window): `esther-deploy` is in the
-  docker group (root-equivalent). Replace with a root-owned `estherctl` wrapper covering exactly what
-  `deployment/deploy.sh`, `backup-and-ship.sh` and `migrate-staging-to-server.sh` run (compose build /
-  up / run tools / logs / exec postgres), test a deploy, backup and rollback through it, then remove the
-  group membership — following `BEDTIME-BEDDINGS-HOME/deploy/access/install-deploy-account.sh`.
-* **Key escrow**: the platform age key (owner's; it decrypts every off-site copy, which in turn contain
-  the Mac/iCloud BACKUP_KEY) is in `~/Downloads/everytinroom-backup-key.txt` on the Mac: move it into a
-  password manager / offline copy. No password manager is installed on the Mac.
-* **ntfy**: ntfy.sh topics cannot be access-protected without an account; the topic name is long and
-  random and alerts carry no data.
+* **Esther hardening** — ready, needs ONE root step. `esther-deploy` is in the docker group
+  (root-equivalent). Replacement: `migration-package/access/esther/` — `estherctl` (root-owned; every
+  action resolves Esther's compose config as root, checks it with `compose-policy.py` — no privileged,
+  host namespaces, capabilities, devices, Docker socket, mounts outside /srv/esther and
+  /var/backups/esther, published ports or foreign networks — freezes it into a root-owned file and runs
+  docker from that copy; flags that widen a container are refused) and `install-esther-access.sh`.
+  Tested in a disposable container with Esther's real resolved configuration (all Esther operations
+  allowed; 10 policy attacks and 7 flag/argument attacks refused; wrapper not writable by esther-deploy).
+  Steps: (1) owner, Contabo console as root: `curl -fsSL https://esther-access.nanagyams99.workers.dev|bash`
+  (served bytes = commit, SHA-256 99108dbe…); (2) switch Esther's `deploy.sh`, `backup-and-ship.sh`,
+  `monitor.sh` from `docker compose …` to `sudo estherctl …`, release Esther, test deploy, backup and
+  monitor; (3) `sudo estherctl finalize` removes the docker group.
+* **Key escrow**: the platform age key (it decrypts every off-site copy, which in turn contain the
+  Mac/iCloud BACKUP_KEY) is now also in the Mac's login Keychain (`platform-age-backup-key`), proven to
+  decrypt an off-site backup. The independent copy outside Mac and server must be made by the owner in
+  Apple Passwords (iCloud Keychain); `~/Downloads/everytinroom-backup-key.txt` is kept until then.
+* **Alerts**: MY FOOD's own ntfy at `https://alerts.chefelisha.cc`, topic `myfood-alerts`, deny-all;
+  user `owner` (read-only; password in the Mac Keychain item "MY FOOD alerts …"), the monitor writes
+  with its own write-only login. ntfy app: add server `https://alerts.chefelisha.cc`, log in, subscribe
+  to `myfood-alerts`.
+* **Infrastructure-only deploys** reuse the running app images (no app restart) when nothing they are
+  built from changed since the running release.
