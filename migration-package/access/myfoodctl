@@ -187,11 +187,16 @@ SQL
       ( cd /srv/central && set -a && . /srv/central/backup-offsite.env && set +a && python3 scripts/backup-offsite.py --fetch "latest:$app" --out "$out" ) | tail -1
     done
     chgrp -R myfood-deploy "$out"; chmod 750 "$out"; chmod 640 "$out"/*; ls -la "$out" ;;
+  alert-test)   # one test alert through the monitor's own (write-only) login
+    [ -s /var/lib/myfood/secrets/NTFY_PUBLISH ] || die "authenticated alerts not configured"
+    curl -s -o /dev/null -w "published: HTTP %{http_code}\n" --max-time 15 -u "$(cat /var/lib/myfood/secrets/NTFY_PUBLISH)" \
+      -H "Title: MY FOOD alert test" -d "Test from the server monitor ($(date -u +%FT%TZ)). No action needed." \
+      --resolve alerts.chefelisha.cc:443:127.0.0.1 https://alerts.chefelisha.cc/myfood-alerts ;;
   status-backups)
     for d in "$HOME_D/backups" "$HOME_D/backups/hourly" "$HOME_D/backups/snapshots"; do printf '%-36s %s\n' "$d" "$(cat "$d/status" 2>/dev/null || echo none)"; done
     printf '%-36s %s\n' "off-site" "$(cat "$HOME_D/backups/offsite-status" 2>/dev/null || echo none)"
     ls -1 /srv/central/backups/offsite | grep -E '^myfood' | tail -4 ;;
   stop|start)   # MY FOOD's own containers only
     for c in $(ours); do docker "$1" "$c" >/dev/null; echo "$1 $c"; done ;;
-  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|offsite|offsite-verify|offsite-fetch|backup-now|report|monitor|print-audit|print-expire|cleanup|status-backups|stop|start}"; exit 2 ;;
+  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|offsite|offsite-verify|offsite-fetch|backup-now|report|monitor|alert-test|print-audit|print-expire|cleanup|status-backups|stop|start}"; exit 2 ;;
 esac
