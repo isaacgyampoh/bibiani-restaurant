@@ -181,11 +181,17 @@ SQL
   monitor)      # the 5-minute health check's latest result, and the switch-over session sync
     cat /srv/myfood/monitor/status 2>/dev/null || echo "no check yet"; tail -5 /srv/myfood/monitor/log 2>/dev/null
     echo "== session sync from hosted Supabase"; tail -3 /var/log/myfood-auth-sync.log 2>/dev/null || echo "  not run" ;;
+  offsite-fetch) # download MY FOOD's newest off-site copies FROM THE BUCKET (still encrypted) for a restore test
+    out="$HOME_D/backups/offsite-retrieved"; rm -rf "$out"; mkdir -p "$out"
+    for app in myfood myfood_files; do
+      ( cd /srv/central && set -a && . /srv/central/backup-offsite.env && set +a && python3 scripts/backup-offsite.py --fetch "latest:$app" --out "$out" ) | tail -1
+    done
+    chgrp -R myfood-deploy "$out"; chmod 750 "$out"; chmod 640 "$out"/*; ls -la "$out" ;;
   status-backups)
     for d in "$HOME_D/backups" "$HOME_D/backups/hourly" "$HOME_D/backups/snapshots"; do printf '%-36s %s\n' "$d" "$(cat "$d/status" 2>/dev/null || echo none)"; done
     printf '%-36s %s\n' "off-site" "$(cat "$HOME_D/backups/offsite-status" 2>/dev/null || echo none)"
     ls -1 /srv/central/backups/offsite | grep -E '^myfood' | tail -4 ;;
   stop|start)   # MY FOOD's own containers only
     for c in $(ours); do docker "$1" "$c" >/dev/null; echo "$1 $c"; done ;;
-  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|offsite|offsite-verify|backup-now|report|monitor|print-audit|print-expire|cleanup|status-backups|stop|start}"; exit 2 ;;
+  *) echo "usage: myfoodctl {status|audit|logs|set-secret|deploy|backup|auth-sync|acceptance|offsite|offsite-verify|offsite-fetch|backup-now|report|monitor|print-audit|print-expire|cleanup|status-backups|stop|start}"; exit 2 ;;
 esac
